@@ -161,6 +161,27 @@ class Config(context: Context) : BaseConfig(context) {
         get() = prefs.getStringSet(INCLUDED_FOLDERS, HashSet<String>())!!
         set(includedFolders) = prefs.edit().remove(INCLUDED_FOLDERS).putStringSet(INCLUDED_FOLDERS, includedFolders).apply()
 
+    // SAF trees browsed as gallery sources (e.g. Cryptomator vaults), see VaultManager
+    var vaultRoots: ArrayList<VaultRoot>
+        get() = try {
+            Gson().fromJson(prefs.getString(VAULT_ROOTS, ""), object : TypeToken<ArrayList<VaultRoot>>() {}.type) ?: ArrayList()
+        } catch (e: Exception) {
+            ArrayList()
+        }
+        set(vaultRoots) = prefs.edit().putString(VAULT_ROOTS, Gson().toJson(vaultRoots)).apply()
+
+    fun addVaultRoot(root: VaultRoot) {
+        val curr = vaultRoots
+        if (curr.none { it.treeUri == root.treeUri }) {
+            curr.add(root)
+            vaultRoots = curr
+        }
+    }
+
+    fun removeVaultRoot(treeUri: String) {
+        vaultRoots = ArrayList(vaultRoots.filter { it.treeUri != treeUri })
+    }
+
     var autoplayVideos: Boolean
         get() = prefs.getBoolean(AUTOPLAY_VIDEOS, false)
         set(autoplayVideos) = prefs.edit().putBoolean(AUTOPLAY_VIDEOS, autoplayVideos).apply()

@@ -205,6 +205,12 @@ fun getDefaultFileFilter() = TYPE_IMAGES or TYPE_VIDEOS or TYPE_GIFS or TYPE_RAW
 const val LOCATION_INTERNAL = 1
 const val LOCATION_SD = 2
 const val LOCATION_OTG = 3
+const val LOCATION_VAULT = 4
+
+// fake path prefix for SAF vault sources (Cryptomator etc.), see VaultManager;
+// never a real filesystem path, always resolved to content URIs at the edges
+const val VAULT_PATH_PREFIX = "/vault"
+const val VAULT_ROOTS = "vault_roots"
 
 const val GROUP_BY_NONE = 1
 const val GROUP_BY_LAST_MODIFIED_DAILY = 2

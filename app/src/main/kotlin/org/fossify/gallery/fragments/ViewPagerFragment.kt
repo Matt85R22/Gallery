@@ -9,6 +9,8 @@ import androidx.exifinterface.media.ExifInterface
 import androidx.fragment.app.Fragment
 import org.fossify.commons.extensions.*
 import org.fossify.gallery.extensions.config
+import org.fossify.gallery.extensions.isPathOnVault
+import org.fossify.gallery.extensions.resolveVaultPath
 import org.fossify.gallery.helpers.*
 import org.fossify.gallery.models.Medium
 import java.io.File
@@ -97,10 +99,10 @@ abstract class ViewPagerFragment : Fragment() {
 
     fun getPathToLoad(medium: Medium): String {
         val context = context ?: return medium.path
-        return if (context.isPathOnOTG(medium.path)) {
-            medium.path.getOTGPublicPath(context)
-        } else {
-            medium.path
+        return when {
+            context.isPathOnVault(medium.path) -> context.resolveVaultPath(medium.path)
+            context.isPathOnOTG(medium.path) -> medium.path.getOTGPublicPath(context)
+            else -> medium.path
         }
     }
 

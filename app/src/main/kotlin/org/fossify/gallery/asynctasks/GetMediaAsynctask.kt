@@ -20,6 +20,15 @@ class GetMediaAsynctask(
     private val mediaFetcher = MediaFetcher(context)
 
     override fun doInBackground(vararg params: Void): ArrayList<ThumbnailItem> {
+        VaultManager.beginScan()
+        try {
+            return doInBackgroundMedia()
+        } finally {
+            VaultManager.endScan()
+        }
+    }
+
+    private fun doInBackgroundMedia(): ArrayList<ThumbnailItem> {
         val pathToUse = if (showAll) SHOW_ALL else mPath
         val folderGrouping = context.config.getFolderGrouping(pathToUse)
         val folderSorting = context.config.getFolderSorting(pathToUse)

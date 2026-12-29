@@ -15,6 +15,7 @@ import org.fossify.commons.extensions.*
 import org.fossify.commons.helpers.*
 import org.fossify.gallery.R
 import org.fossify.gallery.extensions.*
+import org.fossify.gallery.extensions.getDoesFilePathExist
 import org.fossify.gallery.models.Medium
 import org.fossify.gallery.models.ThumbnailItem
 import org.fossify.gallery.models.ThumbnailSection
@@ -37,7 +38,10 @@ class MediaFetcher(val context: Context) {
         }
 
         val curMedia = ArrayList<Medium>()
-        if (context.isPathOnOTG(curPath)) {
+        if (context.isPathOnVault(curPath)) {
+            val newMedia = getMediaOnVault(curPath, isPickImage, isPickVideo, filterMedia, favoritePaths, getVideoDurations)
+            curMedia.addAll(newMedia)
+        } else if (context.isPathOnOTG(curPath)) {
             if (context.hasOTGConnected()) {
                 val newMedia = getMediaOnOTG(curPath, isPickImage, isPickVideo, filterMedia, favoritePaths, getVideoDurations)
                 curMedia.addAll(newMedia)
@@ -90,6 +94,11 @@ class MediaFetcher(val context: Context) {
                 "${Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DCIM)}/Camera",
                 Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_PICTURES).toString()
             ).filter { context.getDoesFilePathExist(it, OTGPath) })
+
+            // SAF vault sources (Cryptomator etc.): roots + their directory subtree
+            if (context.config.vaultRoots.isNotEmpty()) {
+                folders.addAll(VaultManager(context).discoverFolders())
+            }
 
             val filterMedia = context.config.filterMedia
             val uri = Files.getContentUri("external")
@@ -603,6 +612,79 @@ class MediaFetcher(val context: Context) {
             val isFavorite = favoritePaths.contains(path)
             val medium = Medium(null, filename, path, folder, dateModified, dateTaken, size, type, videoDuration, isFavorite, 0L, 0L)
             media.add(medium)
+        }
+
+        return media
+    }
+
+    private fun getMediaOnVault(
+        folder: String, isPickImage: Boolean, isPickVideo: Boolean, filterMedia: Int, favoritePaths: ArrayList<String>,
+        getVideoDurations: Boolean
+    ): ArrayList<Medium> {
+        val media = ArrayList<Medium>()
+        val vaultManager = VaultManager(context)
+        val entries = vaultManager.listChildren(folder, null)
+        val showHidden = context.config.shouldShowHidden
+
+        for (entry in entries) {
+            if (shouldStop) {
+                break
+            }
+
+            if (entry.isDirectory) {
+                continue
+            }
+
+            val filename = entry.name
+            val isImage = filename.isImageFast()
+            val isVideo = if (isImage) false else filename.isVideoFast()
+            val isGif = if (isImage || isVideo) false else filename.isGif()
+            val isRaw = if (isImage || isVideo || isGif) false else filename.isRawFast()
+            val isSvg = if (isImage || isVideo || isGif || isRaw) false else filename.isSvg()
+
+            if (!isImage && !isVideo && !isGif && !isRaw && !isSvg)
+                continue
+
+            if (isVideo && (isPickImage || filterMedia and TYPE_VIDEOS == 0))
+                continue
+
+            if (isImage && (isPickVideo || filterMedia and TYPE_IMAGES == 0))
+                continue
+
+            if (isGif && filterMedia and TYPE_GIFS == 0)
+                continue
+
+            if (isRaw && filterMedia and TYPE_RAWS == 0)
+                continue
+
+            if (isSvg && filterMedia and TYPE_SVGS == 0)
+                continue
+
+            if (!showHidden && filename.startsWith('.'))
+                continue
+
+            if (entry.size <= 0L) {
+                continue
+            }
+
+            val type = when {
+                isVideo -> TYPE_VIDEOS
+                isGif -> TYPE_GIFS
+                isRaw -> TYPE_RAWS
+                isSvg -> TYPE_SVGS
+                else -> TYPE_IMAGES
+            }
+
+            val path = entry.path
+            val dateTaken = entry.lastModified
+            val dateModified = entry.lastModified
+            val videoDuration = if (getVideoDurations && type == TYPE_VIDEOS) {
+                context.getDuration(vaultManager.uriForPath(path)?.toString() ?: path) ?: 0
+            } else {
+                0
+            }
+            val isFavorite = favoritePaths.contains(path)
+            media.add(Medium(null, filename, path, folder, dateModified, dateTaken, entry.size, type, videoDuration, isFavorite, 0L, 0L))
         }
 
         return media

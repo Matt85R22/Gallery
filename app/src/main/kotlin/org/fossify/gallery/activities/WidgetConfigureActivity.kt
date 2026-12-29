@@ -17,6 +17,7 @@ import org.fossify.gallery.databinding.ActivityWidgetConfigBinding
 import org.fossify.gallery.dialogs.PickDirectoryDialog
 import org.fossify.gallery.extensions.*
 import org.fossify.gallery.helpers.MyWidgetProvider
+import org.fossify.gallery.extensions.getDoesFilePathExist
 import org.fossify.gallery.helpers.ROUNDED_CORNERS_NONE
 import org.fossify.gallery.models.Directory
 import org.fossify.gallery.models.Widget

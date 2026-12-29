@@ -6,4 +6,12 @@
         android:icon="@drawable/ic_plus_vector"
         android:title="@string/add_folder"
         app:showAsAction="always" />
+    <item
+        android:id="@+id/add_vault"
+        android:title="@string/connect_vault"
+        app:showAsAction="never" />
+    <item
+        android:id="@+id/disconnect_vaults"
+        android:title="@string/disconnect_vaults"
+        app:showAsAction="never" />
 </menu>

@@ -72,6 +72,8 @@ import org.fossify.gallery.activities.BaseViewerActivity
 import org.fossify.gallery.activities.VideoActivity
 import org.fossify.gallery.databinding.PagerVideoItemBinding
 import org.fossify.gallery.extensions.config
+import org.fossify.gallery.extensions.isPathOnVault
+import org.fossify.gallery.extensions.resolveVaultPath
 import org.fossify.gallery.extensions.getActionBarHeight
 import org.fossify.gallery.extensions.getBottomActionsHeight
 import org.fossify.gallery.extensions.getFormattedDuration
@@ -476,8 +478,9 @@ class VideoFragment : ViewPagerFragment(), TextureView.SurfaceTextureListener,
         val shouldSkipInit = activity == null || mConfig.gestureVideoPlayer || mIsPanorama || mExoPlayer != null
         if (shouldSkipInit) return
 
-        val isContentUri = mMedium.path.startsWith("content://")
-        val uri = if (isContentUri) Uri.parse(mMedium.path) else Uri.fromFile(File(mMedium.path))
+        val resolvedPath = if (requireContext().isPathOnVault(mMedium.path)) requireContext().resolveVaultPath(mMedium.path) else mMedium.path
+        val isContentUri = resolvedPath.startsWith("content://")
+        val uri = if (isContentUri) Uri.parse(resolvedPath) else Uri.fromFile(File(resolvedPath))
         val dataSpec = DataSpec(uri)
         val fileDataSource = if (isContentUri) {
             ContentDataSource(requireContext())

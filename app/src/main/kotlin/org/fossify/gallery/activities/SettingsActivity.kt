@@ -17,6 +17,7 @@ import org.fossify.gallery.databinding.ActivitySettingsBinding
 import org.fossify.gallery.dialogs.*
 import org.fossify.gallery.extensions.*
 import org.fossify.gallery.helpers.*
+import org.fossify.gallery.extensions.getDoesFilePathExist
 import org.fossify.gallery.models.AlbumCover
 import java.io.File
 import java.io.InputStream

@@ -22,9 +22,9 @@ import org.fossify.commons.extensions.beGone
 import org.fossify.commons.extensions.beVisible
 import org.fossify.commons.extensions.beVisibleIf
 import org.fossify.commons.extensions.deleteFiles
-import org.fossify.commons.extensions.getDoesFilePathExist
+import org.fossify.gallery.extensions.getDoesFilePathExist
 import org.fossify.commons.extensions.getFilenameFromPath
-import org.fossify.commons.extensions.getIsPathDirectory
+import org.fossify.gallery.extensions.getIsPathDirectory
 import org.fossify.commons.extensions.getLatestMediaByDateId
 import org.fossify.commons.extensions.getLatestMediaId
 import org.fossify.commons.extensions.getProperPrimaryColor

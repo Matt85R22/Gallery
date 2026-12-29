@@ -66,6 +66,10 @@
     <string name="include_folders">Included folders</string>
     <string name="manage_included_folders">Manage included folders</string>
     <string name="add_folder">Add folder</string>
+    <string name="connect_vault">Connect vault</string>
+    <string name="disconnect_vaults">Disconnect vaults</string>
+    <string name="vault_connected">Vault connected</string>
+    <string name="vault_connect_failed">Unable to access the selected vault</string>
     <string name="included_activity_placeholder">If you have some folders which contain media, but were not recognized by the app, you can add them manually here.\n\nAdding some items here will not exclude any other folder.</string>
     <string name="no_media_add_included">No media files have been found. You can solve it by adding the folders containing media files manually.</string>
 

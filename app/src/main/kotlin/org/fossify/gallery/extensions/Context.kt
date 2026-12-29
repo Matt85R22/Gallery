@@ -37,7 +37,7 @@ import com.bumptech.glide.signature.ObjectKey
 import com.squareup.picasso.Picasso
 import org.fossify.commons.extensions.doesThisOrParentHaveNoMedia
 import org.fossify.commons.extensions.getDocumentFile
-import org.fossify.commons.extensions.getDoesFilePathExist
+import org.fossify.gallery.extensions.getDoesFilePathExist
 import org.fossify.commons.extensions.getDuration
 import org.fossify.commons.extensions.getFilenameFromPath
 import org.fossify.commons.extensions.getLongValue
@@ -89,7 +89,10 @@ import org.fossify.gallery.helpers.IsoTypeReader
 import org.fossify.gallery.helpers.LOCATION_INTERNAL
 import org.fossify.gallery.helpers.LOCATION_OTG
 import org.fossify.gallery.helpers.LOCATION_SD
+import org.fossify.gallery.helpers.LOCATION_VAULT
 import org.fossify.gallery.helpers.MediaFetcher
+import org.fossify.gallery.helpers.VAULT_PATH_PREFIX
+import org.fossify.gallery.helpers.VaultManager
 import org.fossify.gallery.helpers.MyWidgetProvider
 import org.fossify.gallery.helpers.PicassoRoundedCornersTransformation
 import org.fossify.gallery.helpers.RECYCLE_BIN
@@ -596,7 +599,13 @@ fun Context.getFolderNameFromPath(path: String): String {
         otgPath -> getString(org.fossify.commons.R.string.usb)
         FAVORITES -> getString(org.fossify.commons.R.string.favorites)
         RECYCLE_BIN -> getString(org.fossify.commons.R.string.recycle_bin)
-        else -> path.getFilenameFromPath()
+        else -> {
+            val vaultRoot = VaultManager(this).rootForPath(path)
+            when {
+                vaultRoot != null && path == vaultRoot.basePath -> vaultRoot.label
+                else -> path.getFilenameFromPath()
+            }
+        }
     }
 }
 
@@ -663,6 +672,7 @@ fun Context.addTempFolderIfNeeded(dirs: ArrayList<Directory>): ArrayList<Directo
 
 fun Context.getPathLocation(path: String): Int {
     return when {
+        isPathOnVault(path) -> LOCATION_VAULT
         isPathOnSD(path) -> LOCATION_SD
         isPathOnOTG(path) -> LOCATION_OTG
         else -> LOCATION_INTERNAL
@@ -727,7 +737,7 @@ fun Context.loadImageBase(
 
     WebpBitmapFactory.sUseSystemDecoder = false // CVE-2023-4863
     var builder = Glide.with(applicationContext)
-        .load(path)
+        .load(resolveVaultPath(path))
         .apply(options)
         .set(WebpDownsampler.USE_SYSTEM_DECODER, false) // CVE-2023-4863
         .transition(getOptionalCrossFadeTransition(crossFadeDuration))
@@ -1257,6 +1267,10 @@ fun Context.createDirectoryFromMedia(
 
     if (config.OTGPath.isNotEmpty() && thumbnail!!.startsWith(config.OTGPath)) {
         thumbnail = thumbnail!!.getOTGPublicPath(applicationContext)
+    }
+
+    if (thumbnail!!.startsWith(VAULT_PATH_PREFIX)) {
+        thumbnail = resolveVaultPath(thumbnail!!)
     }
 
     val isSortingAscending = config.directorySorting.isSortingAscending()
