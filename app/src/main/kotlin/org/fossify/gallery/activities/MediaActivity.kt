@@ -209,6 +209,7 @@ class MediaActivity : SimpleActivity(), MediaOperationsListener {
         // provider pushed a change while we were away (unlock / lazy metadata / edits in
         // Cryptomator): quietly reload this vault album on return
         VaultManager(this).ensureTreeObservers()
+        VaultManager.gridRefresher = { binding.mediaGrid.adapter?.notifyDataSetChanged() }
         val vaultRevision = VaultManager.vaultRevision.get()
         if (lastVaultRevision == -1) {
             lastVaultRevision = vaultRevision

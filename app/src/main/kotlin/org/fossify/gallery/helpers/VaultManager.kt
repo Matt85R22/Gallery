@@ -72,6 +72,7 @@ class VaultManager(val context: Context) {
         const val QUERY_RETRIES = 3
         const val RETRY_DELAY_MS = 700L
         const val LAZY_NOTIFY_WAIT_MS = 1500L
+        const val THUMB_RETRY_DELAY_MS = 6000L
 
         fun clearCache() {
             docIdMap.clear()
@@ -102,6 +103,26 @@ class VaultManager(val context: Context) {
         private val hydratedThisProcess = AtomicBoolean(false)
 
         fun shouldHydrateThisProcess() = hydratedThisProcess.compareAndSet(false, true)
+
+        // While Cryptomator generates a thumbnail ("... is being made") the tile keeps its
+        // neutral placeholder and the visible screen rebinds itself after a delay, so the
+        // picture appears on its own without user interaction
+        private val mainHandler = Handler(Looper.getMainLooper())
+        private val thumbRetryScheduled = AtomicBoolean(false)
+
+        var gridRefresher: (() -> Unit)? = null
+
+        fun scheduleThumbRetry() {
+            if (thumbRetryScheduled.compareAndSet(false, true)) {
+                mainHandler.postDelayed({
+                    thumbRetryScheduled.set(false)
+                    try {
+                        gridRefresher?.invoke()
+                    } catch (e: Exception) {
+                    }
+                }, THUMB_RETRY_DELAY_MS)
+            }
+        }
     }
 
     private val roots: List<VaultRoot>

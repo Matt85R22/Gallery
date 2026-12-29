@@ -318,6 +318,7 @@ class MainActivity : SimpleActivity(), DirectoryOperationsListener {
         // a provider notification arrived while the screen was hidden (unlock, lazy metadata,
         // changes made in Cryptomator): quietly reload the folder grid on return
         VaultManager(this).ensureTreeObservers()
+        VaultManager.gridRefresher = { binding.directoriesGrid.adapter?.notifyDataSetChanged() }
         hydrateVaultOnce()
         val vaultRevision = VaultManager.vaultRevision.get()
         if (lastVaultRevision == -1) {
