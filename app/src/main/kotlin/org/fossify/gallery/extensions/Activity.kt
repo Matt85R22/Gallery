@@ -30,6 +30,7 @@ import org.fossify.commons.dialogs.ConfirmationDialog
 import org.fossify.commons.dialogs.SecurityDialog
 import org.fossify.commons.extensions.*
 import org.fossify.commons.extensions.getCurrentFormattedDateTime
+import org.fossify.commons.extensions.deleteFiles as commonsDeleteFiles
 import org.fossify.commons.extensions.internalStoragePath
 import org.fossify.commons.helpers.*
 import org.fossify.commons.models.FAQItem
@@ -54,11 +55,11 @@ import java.util.Locale
 import androidx.core.net.toUri
 
 fun Activity.sharePath(path: String) {
-    sharePathIntent(path, BuildConfig.APPLICATION_ID)
+    sharePathIntent(resolveVaultPath(path), BuildConfig.APPLICATION_ID)
 }
 
 fun Activity.sharePaths(paths: ArrayList<String>) {
-    sharePathsIntent(paths, BuildConfig.APPLICATION_ID)
+    sharePathsIntent(resolveVaultPaths(paths) as ArrayList<String>, BuildConfig.APPLICATION_ID)
 }
 
 fun Activity.shareMediumPath(path: String) {
@@ -70,16 +71,16 @@ fun Activity.shareMediaPaths(paths: ArrayList<String>) {
 }
 
 fun Activity.setAs(path: String) {
-    setAsIntent(path, BuildConfig.APPLICATION_ID)
+    setAsIntent(resolveVaultPath(path), BuildConfig.APPLICATION_ID)
 }
 
 fun Activity.openPath(path: String, forceChooser: Boolean, extras: HashMap<String, Boolean> = HashMap()) {
-    openPathIntent(path, forceChooser, BuildConfig.APPLICATION_ID, extras = extras)
+    openPathIntent(resolveVaultPath(path), forceChooser, BuildConfig.APPLICATION_ID, extras = extras)
 }
 
 fun Activity.launchGesturePlayer(path: String, extras: HashMap<String, Boolean> = HashMap()) {
     ensureBackgroundThread {
-        val newUri = getFinalUriFromPath(path, BuildConfig.APPLICATION_ID)
+        val newUri = getFinalUriFromPath(resolveVaultPath(path), BuildConfig.APPLICATION_ID)
         if (newUri == null) {
             toast(org.fossify.commons.R.string.unknown_error_occurred)
             return@ensureBackgroundThread
@@ -97,7 +98,7 @@ fun Activity.launchGesturePlayer(path: String, extras: HashMap<String, Boolean> 
 }
 
 fun Activity.openEditor(path: String, forceChooser: Boolean = false) {
-    val newPath = path.removePrefix("file://")
+    val newPath = resolveVaultPath(path).removePrefix("file://")
     openEditorIntent(newPath, forceChooser, BuildConfig.APPLICATION_ID)
 }
 
@@ -283,6 +284,11 @@ fun BaseSimpleActivity.removeNoMedia(path: String, callback: (() -> Unit)? = nul
 }
 
 fun BaseSimpleActivity.toggleFileVisibility(oldPath: String, hide: Boolean, callback: ((newPath: String) -> Unit)? = null) {
+    if (isPathOnVault(oldPath)) {
+        warnVaultReadOnly()
+        return
+    }
+
     val path = oldPath.getParentPath()
     var filename = oldPath.getFilenameFromPath()
     if ((hide && filename.startsWith('.')) || (!hide && !filename.startsWith('.'))) {
@@ -308,15 +314,41 @@ fun BaseSimpleActivity.toggleFileVisibility(oldPath: String, hide: Boolean, call
     }
 }
 
+// Read-only vault policy, shadow of the Commons deleteFiles: commons deletion is File-based,
+// it would silently fail on fake /vault paths and still drop their DB rows. The whole batch
+// is refused when any selected path lives on a vault; call sites opt in by importing this one.
+fun BaseSimpleActivity.deleteFiles(
+    files: List<FileDirItem>,
+    allowDeleteFolder: Boolean = false,
+    callback: ((wasSuccess: Boolean) -> Unit)? = null
+) {
+    if (files.any { isPathOnVault(it.path) }) {
+        warnVaultReadOnly()
+        return
+    }
+
+    commonsDeleteFiles(files, allowDeleteFolder, callback)
+}
+
 fun BaseSimpleActivity.tryCopyMoveFilesTo(fileDirItems: ArrayList<FileDirItem>, isCopyOperation: Boolean, callback: (destinationPath: String) -> Unit) {
     if (fileDirItems.isEmpty()) {
         toast(org.fossify.commons.R.string.unknown_error_occurred)
         return
     }
 
+    // read-only vault policy: no copy/move with vault sources or destinations (slice 1)
+    if (fileDirItems.any { isPathOnVault(it.path) }) {
+        warnVaultReadOnly()
+        return
+    }
+
     val source = fileDirItems[0].getParentPath()
     PickDirectoryDialog(this, source, true, false, true, false) {
         val destination = it
+        if (isPathOnVault(destination)) {
+            warnVaultReadOnly()
+            return@PickDirectoryDialog
+        }
         handleSAFDialog(source) {
             if (it) {
                 copyMoveFilesTo(fileDirItems, source.trimEnd('/'), destination, isCopyOperation, true, config.shouldShowHidden, callback)
@@ -329,6 +361,11 @@ fun BaseSimpleActivity.tryDeleteFileDirItem(
     fileDirItem: FileDirItem, allowDeleteFolder: Boolean = false, deleteFromDatabase: Boolean,
     callback: ((wasSuccess: Boolean) -> Unit)? = null
 ) {
+    if (isPathOnVault(fileDirItem.path)) {
+        warnVaultReadOnly()
+        return
+    }
+
     deleteFile(fileDirItem, allowDeleteFolder, isDeletingMultipleFiles = false) {
         if (deleteFromDatabase) {
             ensureBackgroundThread {
@@ -344,6 +381,13 @@ fun BaseSimpleActivity.tryDeleteFileDirItem(
 }
 
 fun BaseSimpleActivity.movePathsInRecycleBin(paths: ArrayList<String>, callback: ((wasSuccess: Boolean) -> Unit)?) {
+    // the recycle bin lives on real storage: moving vault files there would decrypt-and-copy
+    // through two providers with no atomicity, refused until vault write operations land
+    if (paths.any { isPathOnVault(it) }) {
+        warnVaultReadOnly()
+        return
+    }
+
     ensureBackgroundThread {
         var pathsCnt = paths.size
         val OTGPath = config.OTGPath
@@ -558,6 +602,11 @@ fun AppCompatActivity.fixDateTaken(
     hasRescanned: Boolean = false,
     callback: (() -> Unit)? = null
 ) {
+    if (paths.any { isPathOnVault(it) }) {
+        warnVaultReadOnly()
+        return
+    }
+
     val BATCH_SIZE = 50
     if (showToasts && !hasRescanned) {
         toast(R.string.fixing)
@@ -768,6 +817,11 @@ fun BaseSimpleActivity.copyFile(source: String, destination: String) {
 }
 
 fun BaseSimpleActivity.ensureWriteAccess(path: String, callback: () -> Unit) {
+    if (isPathOnVault(path)) {
+        warnVaultReadOnly()
+        return
+    }
+
     when {
         isRestrictedSAFOnlyRoot(path) -> {
             handleAndroidSAFDialog(path) {

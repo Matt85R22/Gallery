@@ -21,9 +21,10 @@ import org.fossify.commons.extensions.areSystemAnimationsEnabled
 import org.fossify.commons.extensions.beGone
 import org.fossify.commons.extensions.beVisible
 import org.fossify.commons.extensions.beVisibleIf
-import org.fossify.commons.extensions.deleteFiles
+import org.fossify.gallery.extensions.deleteFiles
 import org.fossify.gallery.extensions.getDoesFilePathExist
 import org.fossify.commons.extensions.getFilenameFromPath
+import org.fossify.gallery.extensions.isPathOnVault
 import org.fossify.gallery.extensions.getIsPathDirectory
 import org.fossify.commons.extensions.getLatestMediaByDateId
 import org.fossify.commons.extensions.getLatestMediaId
@@ -94,6 +95,7 @@ import org.fossify.gallery.helpers.GridSpacingItemDecoration
 import org.fossify.gallery.helpers.IS_IN_RECYCLE_BIN
 import org.fossify.gallery.helpers.MAX_COLUMN_COUNT
 import org.fossify.gallery.helpers.MediaFetcher
+import org.fossify.gallery.helpers.VaultManager
 import org.fossify.gallery.helpers.PATH
 import org.fossify.gallery.helpers.PICKED_PATHS
 import org.fossify.gallery.helpers.RECYCLE_BIN
@@ -199,6 +201,7 @@ class MediaActivity : SimpleActivity(), MediaOperationsListener {
     override fun onResume() {
         super.onResume()
         updateMenuColors()
+        checkLockedVault()
         if (mStoredAnimateGifs != config.animateGifs) {
             getMediaAdapter()?.updateAnimateGifs(config.animateGifs)
         }
@@ -493,6 +496,22 @@ class MediaActivity : SimpleActivity(), MediaOperationsListener {
     }
 
     private fun getMediaAdapter() = binding.mediaGrid.adapter as? MediaAdapter
+
+    // When browsing a vault whose provider reported AuthenticationRequired (locked vault),
+    // tell the user once and offer the provider's own unlock screen. Never triggered from
+    // background scans, only from the visible album (Cryptomator developer guidance).
+    private fun checkLockedVault() {
+        if (mPath.isEmpty() || !isPathOnVault(mPath)) {
+            return
+        }
+        val vaultManager = VaultManager(this)
+        if (!vaultManager.anyVaultLocked()) {
+            return
+        }
+        val label = vaultManager.lockedVaultLabels().firstOrNull() ?: getString(R.string.vault)
+        toast(getString(R.string.vault_locked_format, label))
+        vaultManager.requestUnlock()
+    }
 
     private fun setupAdapter() {
         if (!mShowAll && isDirEmpty()) {

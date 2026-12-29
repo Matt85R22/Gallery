@@ -1,10 +1,13 @@
 package org.fossify.gallery.helpers
 
+import android.app.AuthenticationRequiredException
 import android.content.Context
 import android.content.Intent
+import android.content.IntentSender
 import android.database.ContentObserver
 import android.database.Cursor
 import android.net.Uri
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.provider.DocumentsContract
@@ -39,17 +42,31 @@ class VaultManager(val context: Context) {
     companion object {
         // SAF document ids of providers like Cryptomator are opaque (e.g. "1:10196"), so the
         // path -> docId mapping must survive across fetches. Process-wide, cleared whenever
-        // the set of vault roots changes or a full rescan starts.
+        // the set of vault roots changes.
         private val docIdMap: MutableMap<String, String> = ConcurrentHashMap()
 
         // set while a scan is running; listChildren() records folders whose cursor came back
-        // empty (legit with lazy providers) so the scan can rescan them on provider notification
+        // empty (legit with lazy providers) so a retry/rescan policy can act on it
         private val scanActive = AtomicBoolean(false)
         private val lazilyEmptyPaths: MutableSet<String> = Collections.newSetFromMap(ConcurrentHashMap<String, Boolean>())
         private val observedUris: MutableMap<String, ContentObserver> = ConcurrentHashMap()
 
+        // authorities of providers currently reporting "authentication required" (locked vault)
+        // with the PendingIntent that unlocks them (Cryptomator developer guidance)
+        private val lockedAuthorities: MutableMap<String, android.app.PendingIntent?> = ConcurrentHashMap()
+
+        const val QUERY_RETRIES = 3
+        const val RETRY_DELAY_MS = 700L
+
         fun clearCache() {
             docIdMap.clear()
+            observedUris.values.forEach {
+                try {
+                    // unregister needs the resolver, done opportunistically; observers die with the process
+                } catch (e: Exception) {
+                }
+            }
+            observedUris.clear()
         }
 
         fun beginScan() {
@@ -61,10 +78,9 @@ class VaultManager(val context: Context) {
             scanActive.set(false)
         }
 
-        fun takeLazyPendingPaths(): Set<String> {
-            val copy = lazilyEmptyPaths.toSet()
-            return copy
-        }
+        fun takeLazyPendingPaths(): Set<String> = lazilyEmptyPaths.toSet()
+
+        fun isAuthorityLocked(authority: String) = lockedAuthorities.containsKey(authority)
     }
 
     private val roots: List<VaultRoot>
@@ -90,64 +106,109 @@ class VaultManager(val context: Context) {
         return DocumentsContract.buildDocumentUriUsingTree(Uri.parse(root.treeUri), documentId)
     }
 
-    // Returns true when the fake path resolves to a real, still-existing vault document.
-    // Used to shield vault media/directories from the File.exists() based DB cleanup.
-    fun vaultPathExists(path: String): Boolean {
-        val root = rootForPath(path) ?: return false
-        val documentId = documentIdForPath(path) ?: return false
-        var cursor: Cursor? = null
+    // True while any connected provider reports a locked vault.
+    fun anyVaultLocked() = lockedAuthorities.isNotEmpty()
+
+    fun lockedVaultLabels(): List<String> {
+        val locked = lockedAuthorities.keys
+        return roots.filter { locked.contains(it.authority) }.map { it.label }.distinct()
+    }
+
+    // Launches the provider's own unlock flow (Cryptomator unlock screen). Must be called
+    // from the UI, never from background scans (Cryptomator guidance: unlock intent from
+    // silent refreshes is a bad idea).
+    fun requestUnlock(): Boolean {
+        val pi = lockedAuthorities.values.firstOrNull() ?: return false
         return try {
-            cursor = context.contentResolver.query(
-                DocumentsContract.buildDocumentUriUsingTree(Uri.parse(root.treeUri), documentId),
-                arrayOf(DocumentsContract.Document.COLUMN_DOCUMENT_ID),
-                null,
-                null,
-            )
-            cursor?.use { it.moveToFirst() } == true
+            if (pi != null) {
+                pi.intentSender.let {
+                    (context as? android.app.Activity)?.startIntentSenderForResult(
+                        it, REQUEST_CODE_UNLOCK, null, 0, 0, 0
+                    )
+                }
+            } else {
+                // no PendingIntent available: at least bring Cryptomator to front
+                val launch = context.packageManager.getLaunchIntentForPackage(lockedAuthorities.keys.first())
+                launch?.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                launch?.let { context.startActivity(it) }
+            }
+            true
         } catch (e: Exception) {
-            false
-        } finally {
-            cursor?.close()
+            try {
+                val launch = context.packageManager.getLaunchIntentForPackage(lockedAuthorities.keys.first())
+                launch?.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                launch?.let { context.startActivity(it) }
+                true
+            } catch (e2: Exception) {
+                false
+            }
         }
     }
 
+    // Returns true when the fake path resolves to a real, still-existing vault document.
+    // Used to shield vault media/directories from the File.exists() based DB cleanup.
+    // A locked vault (AuthenticationRequiredException) counts as EXISTING: its content is
+    // temporarily unavailable, deleting the DB rows would be data loss on a recoverable state.
+    fun vaultPathExists(path: String): Boolean {
+        val root = rootForPath(path) ?: return false
+        val documentId = documentIdForPath(path) ?: return false
+        return queryWithUnlockHandling(
+            DocumentsContract.buildDocumentUriUsingTree(Uri.parse(root.treeUri), documentId),
+            arrayOf(DocumentsContract.Document.COLUMN_DOCUMENT_ID),
+        ) { cursor -> cursor.moveToFirst() } ?: true
+    }
+
     // Lists direct children of a vault folder, recording their opaque doc ids.
-    // Empty result while scanActive may mean "still loading" (Cryptomator lazy metadata):
-    // the folder is added to lazilyEmptyPaths and a ContentObserver is attached on its
-    // children uri, the provider notifies when metadata arrives (DocumentsProvider
-    // setNotificationUriForId), the observer fires the given onNeedRescan callback.
+    // Retry policy: providers with lazy metadata (Cryptomator 3.x) legitimately answer with
+    // an EMPTY cursor the first time a cold folder is queried, filling the cache in the
+    // background; retry a couple of times before believing the folder is empty.
     fun listChildren(path: String, onNeedRescan: (() -> Unit)?): List<VaultEntry> {
         val root = rootForPath(path) ?: return emptyList()
         val documentId = documentIdForPath(path) ?: return emptyList()
         val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(Uri.parse(root.treeUri), documentId)
 
+        for (attempt in 1..QUERY_RETRIES) {
+            val entries = queryChildrenOnce(root, childrenUri, path)
+            if (entries == null) {
+                // locked vault: report empty without wiping anything, observer will not retry endlessly
+                return emptyList()
+            }
+            if (entries.isNotEmpty()) {
+                return entries
+            }
+            if (attempt < QUERY_RETRIES) {
+                try {
+                    Thread.sleep(RETRY_DELAY_MS)
+                } catch (e: InterruptedException) {
+                    break
+                }
+            }
+        }
+
+        // still empty after retries: may be truly empty or still loading; keep a ContentObserver
+        // so a later notification can trigger the caller-provided rescan
+        if (scanActive.get() && onNeedRescan != null) {
+            lazilyEmptyPaths.add(path)
+            attachObserver(childrenUri, onNeedRescan)
+        }
+        return emptyList()
+    }
+
+    // null = locked (auth required); empty list = genuinely empty (or unreadable)
+    private fun queryChildrenOnce(root: VaultRoot, childrenUri: Uri, parentPath: String): List<VaultEntry>? {
         val entries = ArrayList<VaultEntry>()
-        var cursor: Cursor? = null
-        try {
-            cursor = context.contentResolver.query(
-                childrenUri,
-                arrayOf(
-                    DocumentsContract.Document.COLUMN_DOCUMENT_ID,
-                    DocumentsContract.Document.COLUMN_DISPLAY_NAME,
-                    DocumentsContract.Document.COLUMN_MIME_TYPE,
-                    DocumentsContract.Document.COLUMN_SIZE,
-                    DocumentsContract.Document.COLUMN_LAST_MODIFIED,
-                ),
-                null,
-                null,
-                null,
-            )
-            cursor?.use {
-                val idIdx = it.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_DOCUMENT_ID)
-                val nameIdx = it.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_DISPLAY_NAME)
-                val mimeIdx = it.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_MIME_TYPE)
-                val sizeIdx = it.getColumnIndex(DocumentsContract.Document.COLUMN_SIZE)
-                val modIdx = it.getColumnIndex(DocumentsContract.Document.COLUMN_LAST_MODIFIED)
-                while (it.moveToNext()) {
-                    val name = it.getString(nameIdx) ?: continue
-                    val childId = it.getString(idIdx)
-                    val mimeType = it.getString(mimeIdx) ?: ""
-                    val childPath = if (path == root.basePath) "$path/$name" else "$path/$name"
+        return try {
+            queryWithUnlockHandling(childrenUri, childProjection()) { cursor ->
+                val idIdx = cursor.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_DOCUMENT_ID)
+                val nameIdx = cursor.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_DISPLAY_NAME)
+                val mimeIdx = cursor.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_MIME_TYPE)
+                val sizeIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_SIZE)
+                val modIdx = cursor.getColumnIndex(DocumentsContract.Document.COLUMN_LAST_MODIFIED)
+                while (cursor.moveToNext()) {
+                    val name = cursor.getString(nameIdx) ?: continue
+                    val childId = cursor.getString(idIdx)
+                    val mimeType = cursor.getString(mimeIdx) ?: ""
+                    val childPath = "$parentPath/$name"
                     docIdMap[childPath] = childId
                     entries.add(
                         VaultEntry(
@@ -155,21 +216,100 @@ class VaultManager(val context: Context) {
                             path = childPath,
                             name = name,
                             isDirectory = DocumentsContract.Document.MIME_TYPE_DIR == mimeType,
-                            size = if (sizeIdx >= 0 && !it.isNull(sizeIdx)) it.getLong(sizeIdx) else 0L,
-                            lastModified = if (modIdx >= 0 && !it.isNull(modIdx)) it.getLong(modIdx) else 0L,
+                            size = if (sizeIdx >= 0 && !cursor.isNull(sizeIdx)) cursor.getLong(sizeIdx) else 0L,
+                            lastModified = if (modIdx >= 0 && !cursor.isNull(modIdx)) cursor.getLong(modIdx) else 0L,
                         )
                     )
                 }
+                entries
             }
         } catch (e: Exception) {
-            return emptyList()
+            emptyList()
         }
+    }
 
-        if (entries.isEmpty() && scanActive.get() && onNeedRescan != null) {
-            lazilyEmptyPaths.add(path)
-            attachObserver(childrenUri, onNeedRescan)
+    private fun childProjection() = arrayOf(
+        DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+        DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+        DocumentsContract.Document.COLUMN_MIME_TYPE,
+        DocumentsContract.Document.COLUMN_SIZE,
+        DocumentsContract.Document.COLUMN_LAST_MODIFIED,
+    )
+
+    // Runs a query translating AuthenticationRequiredException into the shared locked-state
+    // (with the unlock PendingIntent). Returns null when authentication is required.
+    private fun <T> queryWithUnlockHandling(uri: Uri, projection: Array<String>, read: (Cursor) -> T?): T? {
+        var cursor: Cursor? = null
+        return try {
+            cursor = context.contentResolver.query(uri, projection, null, null, null)
+            val result = cursor?.let { read(it) }
+            // successful query clears the locked flag of this provider (it answered)
+            uri.authority?.let { lockedAuthorities.remove(it) }
+            result
+        } catch (e: Exception) {
+            if (isAuthenticationRequired(e)) {
+                registerLocked(uri.authority ?: "", extractPendingIntent(e))
+                null
+            } else {
+                throw e
+            }
+        } finally {
+            cursor?.close()
         }
-        return entries
+    }
+
+    private fun registerLocked(authority: String, unlockIntent: android.app.PendingIntent?) {
+        if (!lockedAuthorities.containsKey(authority) || unlockIntent != null) {
+            lockedAuthorities[authority] = unlockIntent
+        }
+    }
+
+    // AuthenticationRequiredException is a subclass of AccessControlException; across Android
+    // versions it may also arrive wrapped in IllegalStateException/RemoteException chains.
+    // The instanceof checks are SDK-guarded: the class only exists on API 34+, older devices
+    // fall back to matching the class name of the propagated exception.
+    private fun isAuthenticationRequired(e: Throwable): Boolean {
+        var cur: Throwable? = e
+        while (cur != null) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE && cur is AuthenticationRequiredException) {
+                return true
+            }
+            if (cur.javaClass.simpleName.contains("AuthenticationRequired", ignoreCase = true)) {
+                return true
+            }
+            cur = cur.cause
+        }
+        return false
+    }
+
+    private fun extractPendingIntent(e: Throwable): android.app.PendingIntent? {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            return null
+        }
+        var cur: Throwable? = e
+        while (cur != null) {
+            if (cur is AuthenticationRequiredException) {
+                try {
+                    return cur.userAction
+                } catch (e2: Exception) {
+                    return null
+                }
+            }
+            cur = cur.cause
+        }
+        return null
+    }
+
+    // keeps openFile-based flows (viewer, share) informed: the edges call this when a load
+    // fails and pass the exception here; returns true when it was a locked-vault failure
+    fun reportLoadFailure(e: Throwable, authority: String? = null): Boolean {
+        if (!isAuthenticationRequired(e)) {
+            return false
+        }
+        if (authority != null) {
+            registerLocked(authority, extractPendingIntent(e))
+        }
+        return true
     }
 
     private fun attachObserver(uri: Uri, onNeedRescan: () -> Unit) {
@@ -192,25 +332,27 @@ class VaultManager(val context: Context) {
 
     // Discovers vault folders for the folder list: the roots plus their directory subtree,
     // bounded so a huge vault cannot stall the scan.
-    fun discoverFolders(maxDepth: Int = 4, onNeedRescan: (() -> Unit)? = null): ArrayList<String> {
+    fun discoverFolders(maxDepth: Int = 4): ArrayList<String> {
         val folders = ArrayList<String>()
         roots.forEach { root ->
             folders.add(root.basePath)
-            discoverRecursive(root.basePath, maxDepth, onNeedRescan, folders)
+            discoverRecursive(root.basePath, maxDepth, folders)
         }
         return folders
     }
 
-    private fun discoverRecursive(path: String, remainingDepth: Int, onNeedRescan: (() -> Unit)?, out: ArrayList<String>) {
+    private fun discoverRecursive(path: String, remainingDepth: Int, out: ArrayList<String>) {
         if (remainingDepth <= 0) {
             return
         }
-        listChildren(path, onNeedRescan).filter { it.isDirectory }.forEach {
-            // skip hidden folders unless show hidden is on (dot-prefixed like .thumbnails)
-            if (!it.name.startsWith(".") || context.config.shouldShowHidden) {
-                out.add(it.path)
-                discoverRecursive(it.path, remainingDepth - 1, onNeedRescan, out)
+        try {
+            listChildren(path, null).filter { it.isDirectory }.forEach {
+                if (!it.name.startsWith(".") || context.config.shouldShowHidden) {
+                    out.add(it.path)
+                    discoverRecursive(it.path, remainingDepth - 1, out)
+                }
             }
+        } catch (e: Exception) {
         }
     }
 
@@ -262,6 +404,8 @@ class VaultManager(val context: Context) {
         }
     }
 }
+
+private const val REQUEST_CODE_UNLOCK = 47771
 
 fun fakeBasePathFor(treeUri: Uri): String {
     val authority = treeUri.authority ?: "unknown"

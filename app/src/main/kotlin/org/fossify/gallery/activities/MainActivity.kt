@@ -22,7 +22,7 @@ import org.fossify.commons.extensions.beGone
 import org.fossify.commons.extensions.beVisible
 import org.fossify.commons.extensions.beVisibleIf
 import org.fossify.commons.extensions.checkWhatsNew
-import org.fossify.commons.extensions.deleteFiles
+import org.fossify.gallery.extensions.deleteFiles
 import org.fossify.gallery.extensions.getDoesFilePathExist
 import org.fossify.commons.extensions.getFileCount
 import org.fossify.commons.extensions.getFilePublicUri
@@ -1558,7 +1558,9 @@ class MainActivity : SimpleActivity(), DirectoryOperationsListener {
             } else if (it.path != config.tempFolderPath && (!isRPlus() || isExternalStorageManager())) {
                 // avoid calling file.list() or listfiles() on Android 11+, it became way too slow
                 val children = if (isPathOnVault(it.path)) {
-                    VaultManager(this).listChildren(it.path, null).map { child -> child.name }
+                    // an EMPTY listing from a vault means nothing: lazy provider still loading
+                    // or locked vault. Treat it as "unknown" (null) so no media row is judged missing.
+                    VaultManager(this).listChildren(it.path, null).map { child -> child.name }.ifEmpty { null }
                 } else if (isPathOnOTG(it.path)) {
                     getOTGFolderChildrenNames(it.path)
                 } else {
