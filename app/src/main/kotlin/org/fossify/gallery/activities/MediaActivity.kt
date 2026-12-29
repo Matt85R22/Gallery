@@ -218,6 +218,22 @@ class MediaActivity : SimpleActivity(), MediaOperationsListener {
             binding.mediaGrid.adapter = null
             getMedia()
         }
+
+        // cold-start guard: in a fresh process the docId map is empty, so the tiles Glide
+        // already tried stayed unresolved. Fill the map for this folder, then rebind the
+        // grid once (black tiles become real thumbnails without reopening anything)
+        if (isPathOnVault(mPath)) {
+            ensureBackgroundThread {
+                val entries = VaultManager(applicationContext).listChildren(mPath, null)
+                if (entries.isNotEmpty()) {
+                    runOnUiThread {
+                        if (!isFinishing && !isDestroyed) {
+                            binding.mediaGrid.adapter?.notifyDataSetChanged()
+                        }
+                    }
+                }
+            }
+        }
         if (mStoredAnimateGifs != config.animateGifs) {
             getMediaAdapter()?.updateAnimateGifs(config.animateGifs)
         }

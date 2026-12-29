@@ -96,6 +96,12 @@ class VaultManager(val context: Context) {
         fun takeLazyPendingPaths(): Set<String> = lazilyEmptyPaths.toSet()
 
         fun isAuthorityLocked(authority: String) = lockedAuthorities.containsKey(authority)
+
+        // one vault tree walk (rebuild of the opaque docId map + DB rows) per process: the map
+        // is memory-only and dies with it, while screens render from the DB cache
+        private val hydratedThisProcess = AtomicBoolean(false)
+
+        fun shouldHydrateThisProcess() = hydratedThisProcess.compareAndSet(false, true)
     }
 
     private val roots: List<VaultRoot>
@@ -192,15 +198,62 @@ class VaultManager(val context: Context) {
 
     // Returns true when the fake path resolves to a real, still-existing vault document.
     // Used to shield vault media/directories from the File.exists() based DB cleanup.
-    // A locked vault (AuthenticationRequiredException) counts as EXISTING: its content is
-    // temporarily unavailable, deleting the DB rows would be data loss on a recoverable state.
+    // The in-memory docId map dies with the process, so on a miss the tree is WALKED from
+    // the root (one query per level, filling siblings' ids as a side effect). A locked vault
+    // or an inconclusive (cold/lazy, still-loading) listing never deletes: only a successful
+    // non-empty parent listing that lacks the child counts as MISSING.
     fun vaultPathExists(path: String): Boolean {
         val root = rootForPath(path) ?: return false
-        val documentId = documentIdForPath(path) ?: return false
-        return queryWithUnlockHandling(
-            DocumentsContract.buildDocumentUriUsingTree(Uri.parse(root.treeUri), documentId),
-            arrayOf(DocumentsContract.Document.COLUMN_DOCUMENT_ID),
-        ) { cursor -> cursor.moveToFirst() } ?: true
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            // main thread: never run provider queries here, fail open (cleanup always runs
+            // on background threads, the real verdict happens there)
+            return true
+        }
+        return probeDocument(root, path) != Probe.MISSING
+    }
+
+    private enum class Probe { FOUND, MISSING, UNKNOWN }
+
+    private fun probeDocument(root: VaultRoot, path: String): Probe {
+        documentIdForPath(path)?.let { directId ->
+            val exists = queryWithUnlockHandling(
+                DocumentsContract.buildDocumentUriUsingTree(Uri.parse(root.treeUri), directId),
+                arrayOf(DocumentsContract.Document.COLUMN_DOCUMENT_ID),
+            ) { cursor -> cursor.moveToFirst() }
+            return when {
+                exists == true -> Probe.FOUND
+                isAuthorityLocked(root.authority) -> Probe.UNKNOWN
+                else -> walkFromRoot(root, path) // stale cached id: verify by walking
+            }
+        }
+        return walkFromRoot(root, path)
+    }
+
+    // Rebuilds the docId chain for a path level by level from the tree root.
+    private fun walkFromRoot(root: VaultRoot, path: String): Probe {
+        val relative = path.removePrefix(root.basePath).trim('/')
+        if (relative.isEmpty()) {
+            return Probe.FOUND
+        }
+        val segments = relative.split('/')
+        var currentPath = root.basePath
+        for ((index, segment) in segments.withIndex()) {
+            val children = listChildren(currentPath, null)
+            if (isAuthorityLocked(root.authority)) {
+                return Probe.UNKNOWN
+            }
+            val child = children.firstOrNull { it.name == segment }
+            if (child == null) {
+                // an EMPTY listing means nothing (cold/lazy/locked provider): only a
+                // non-empty listing without the child proves it is gone
+                return if (children.isEmpty()) Probe.UNKNOWN else Probe.MISSING
+            }
+            if (index == segments.lastIndex) {
+                return Probe.FOUND
+            }
+            currentPath = child.path
+        }
+        return Probe.UNKNOWN
     }
 
     // Lists direct children of a vault folder, recording their opaque doc ids.

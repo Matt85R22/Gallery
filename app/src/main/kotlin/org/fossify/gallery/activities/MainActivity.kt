@@ -318,6 +318,7 @@ class MainActivity : SimpleActivity(), DirectoryOperationsListener {
         // a provider notification arrived while the screen was hidden (unlock, lazy metadata,
         // changes made in Cryptomator): quietly reload the folder grid on return
         VaultManager(this).ensureTreeObservers()
+        hydrateVaultOnce()
         val vaultRevision = VaultManager.vaultRevision.get()
         if (lastVaultRevision == -1) {
             lastVaultRevision = vaultRevision
@@ -634,6 +635,33 @@ class MainActivity : SimpleActivity(), DirectoryOperationsListener {
             }
 
             setupLayoutManager()
+        }
+    }
+
+    // The vault docId map (opaque SAF ids) dies with the process while screens render from
+    // the DB cache: without it every vault path is unresolvable (black thumbnails, share
+    // dead). Rebuild it once per app launch with a bounded tree walk, which also refreshes
+    // the vault rows in the DB (new/removed files since the last run).
+    private fun hydrateVaultOnce() {
+        if (config.vaultRoots.isEmpty() || !VaultManager.shouldHydrateThisProcess()) {
+            return
+        }
+
+        ensureBackgroundThread {
+            val vaultManager = VaultManager(applicationContext)
+            VaultManager.beginScan()
+            try {
+                vaultManager.discoverFolders().forEach { folder ->
+                    vaultManager.listChildren(folder, null)
+                }
+            } finally {
+                VaultManager.endScan()
+            }
+            runOnUiThread {
+                if (!isFinishing && !isDestroyed) {
+                    refreshItems()
+                }
+            }
         }
     }
 
