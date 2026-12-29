@@ -14,7 +14,11 @@ import android.provider.DocumentsContract
 import org.fossify.gallery.extensions.config
 import java.util.Collections
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
 
 // A SAF tree granted to the gallery, typically a Cryptomator vault exposed by
 // org.cryptomator.documents (DocumentsProvider since Cryptomator Android 3.0).
@@ -55,8 +59,19 @@ class VaultManager(val context: Context) {
         // with the PendingIntent that unlocks them (Cryptomator developer guidance)
         private val lockedAuthorities: MutableMap<String, android.app.PendingIntent?> = ConcurrentHashMap()
 
+        // one tree observer per connected authority: notifyForDescendants=true makes it fire
+        // for every document/children uri below the granted tree, which is what bumps
+        // vaultRevision (and so the onResume refresh of visible screens)
+        private val treeObservers: MutableMap<String, ContentObserver> = ConcurrentHashMap()
+
+        // bumped whenever a provider pushes a change notification: screens remember the value
+        // at load time and refresh themselves on resume when it moved (vault got unlocked,
+        // lazy metadata arrived, files changed in Cryptomator)
+        val vaultRevision = AtomicInteger(0)
+
         const val QUERY_RETRIES = 3
         const val RETRY_DELAY_MS = 700L
+        const val LAZY_NOTIFY_WAIT_MS = 1500L
 
         fun clearCache() {
             docIdMap.clear()
@@ -87,6 +102,36 @@ class VaultManager(val context: Context) {
         get() = context.config.vaultRoots
 
     fun rootsNotEmpty() = roots.isNotEmpty()
+
+    // Keep a live ContentObserver on every granted tree, so provider-side changes (unlock,
+    // lazy metadata, files created/deleted in Cryptomator) bump vaultRevision for watchers.
+    fun ensureTreeObservers() {
+        val handler = Handler(Looper.getMainLooper())
+        roots.forEach { root ->
+            if (!treeObservers.containsKey(root.authority)) {
+                val observer = object : ContentObserver(handler) {
+                    override fun onChange(selfChange: Boolean) {
+                        vaultRevision.incrementAndGet()
+                    }
+                }
+                try {
+                    context.contentResolver.registerContentObserver(Uri.parse(root.treeUri), true, observer)
+                    treeObservers[root.authority] = observer
+                } catch (e: Exception) {
+                }
+            }
+        }
+    }
+
+    fun clearTreeObservers() {
+        treeObservers.values.forEach {
+            try {
+                context.contentResolver.unregisterContentObserver(it)
+            } catch (e: Exception) {
+            }
+        }
+        treeObservers.clear()
+    }
 
     fun isVaultPath(path: String) = roots.any { path == it.basePath || path.startsWith("${it.basePath}/") }
 
@@ -159,39 +204,76 @@ class VaultManager(val context: Context) {
     }
 
     // Lists direct children of a vault folder, recording their opaque doc ids.
-    // Retry policy: providers with lazy metadata (Cryptomator 3.x) legitimately answer with
-    // an EMPTY cursor the first time a cold folder is queried, filling the cache in the
-    // background; retry a couple of times before believing the folder is empty.
+    // Lazy providers (Cryptomator 3.x) answer the FIRST query of a cold folder with an empty
+    // cursor while they build metadata in background, then notify through the children uri:
+    // an observer is registered BEFORE querying (so no notification is lost), the first empty
+    // result waits on it, then retries. Without this an album would look empty until the
+    // next full scan.
     fun listChildren(path: String, onNeedRescan: (() -> Unit)?): List<VaultEntry> {
         val root = rootForPath(path) ?: return emptyList()
         val documentId = documentIdForPath(path) ?: return emptyList()
         val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(Uri.parse(root.treeUri), documentId)
 
-        for (attempt in 1..QUERY_RETRIES) {
-            val entries = queryChildrenOnce(root, childrenUri, path)
-            if (entries == null) {
-                // locked vault: report empty without wiping anything, observer will not retry endlessly
-                return emptyList()
+        val latchRef = AtomicReference(CountDownLatch(1))
+        val lazyObserver = object : ContentObserver(Handler(Looper.getMainLooper())) {
+            override fun onChange(selfChange: Boolean) {
+                vaultRevision.incrementAndGet()
+                latchRef.get().countDown()
             }
-            if (entries.isNotEmpty()) {
-                return entries
+        }
+        var registered = false
+        try {
+            context.contentResolver.registerContentObserver(childrenUri, true, lazyObserver)
+            registered = true
+        } catch (e: Exception) {
+        }
+
+        try {
+            for (attempt in 1..QUERY_RETRIES) {
+                val entries = queryChildrenOnce(root, childrenUri, path)
+                if (entries == null) {
+                    // locked vault: report empty without wiping anything
+                    return emptyList()
+                }
+                if (entries.isNotEmpty()) {
+                    return entries
+                }
+                if (attempt == 1 && registered) {
+                    // give the provider a moment to push its "metadata ready" notification
+                    val notified = try {
+                        latchRef.get().await(LAZY_NOTIFY_WAIT_MS, TimeUnit.MILLISECONDS)
+                    } catch (e: InterruptedException) {
+                        false
+                    }
+                    latchRef.set(CountDownLatch(1))
+                    if (notified) {
+                        continue
+                    }
+                }
+                if (attempt < QUERY_RETRIES) {
+                    try {
+                        Thread.sleep(RETRY_DELAY_MS)
+                    } catch (e: InterruptedException) {
+                        break
+                    }
+                }
             }
-            if (attempt < QUERY_RETRIES) {
+
+            // still empty after retries: may be truly empty or still loading; keep a ContentObserver
+            // so a later notification can trigger the caller-provided rescan
+            if (scanActive.get() && onNeedRescan != null) {
+                lazilyEmptyPaths.add(path)
+                attachObserver(childrenUri, onNeedRescan)
+            }
+            return emptyList()
+        } finally {
+            if (registered) {
                 try {
-                    Thread.sleep(RETRY_DELAY_MS)
-                } catch (e: InterruptedException) {
-                    break
+                    context.contentResolver.unregisterContentObserver(lazyObserver)
+                } catch (e: Exception) {
                 }
             }
         }
-
-        // still empty after retries: may be truly empty or still loading; keep a ContentObserver
-        // so a later notification can trigger the caller-provided rescan
-        if (scanActive.get() && onNeedRescan != null) {
-            lazilyEmptyPaths.add(path)
-            attachObserver(childrenUri, onNeedRescan)
-        }
-        return emptyList()
     }
 
     // null = locked (auth required); empty list = genuinely empty (or unreadable)
@@ -320,6 +402,7 @@ class VaultManager(val context: Context) {
         val handler = Handler(Looper.getMainLooper())
         val observer = object : ContentObserver(handler) {
             override fun onChange(selfChange: Boolean) {
+                vaultRevision.incrementAndGet()
                 onNeedRescan()
             }
         }

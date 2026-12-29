@@ -128,6 +128,7 @@ class MediaActivity : SimpleActivity(), MediaOperationsListener {
     private var mAllowPickingMultiple = false
     private var mShowAll = false
     private var mLoadedInitialPhotos = false
+    private var lastVaultRevision = -1
     private var mShowLoadingIndicator = true
     private var mWasFullscreenViewOpen = false
     private var mLastSearchedText = ""
@@ -202,6 +203,19 @@ class MediaActivity : SimpleActivity(), MediaOperationsListener {
         super.onResume()
         updateMenuColors()
         checkLockedVault()
+
+        // provider pushed a change while we were away (unlock / lazy metadata / edits in
+        // Cryptomator): quietly reload this vault album on return
+        VaultManager(this).ensureTreeObservers()
+        val vaultRevision = VaultManager.vaultRevision.get()
+        if (lastVaultRevision == -1) {
+            lastVaultRevision = vaultRevision
+        } else if (vaultRevision != lastVaultRevision && isPathOnVault(mPath) && mLoadedInitialPhotos) {
+            lastVaultRevision = vaultRevision
+            mLoadedInitialPhotos = false
+            binding.mediaGrid.adapter = null
+            getMedia()
+        }
         if (mStoredAnimateGifs != config.animateGifs) {
             getMediaAdapter()?.updateAnimateGifs(config.animateGifs)
         }

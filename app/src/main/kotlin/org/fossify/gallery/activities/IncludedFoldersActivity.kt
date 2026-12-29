@@ -67,6 +67,7 @@ class IncludedFoldersActivity : SimpleActivity(), RefreshRecyclerViewListener {
 
         config.addVaultRoot(uniqueRoot)
         VaultManager.clearCache()
+        vaultManager.clearTreeObservers()
         toast(R.string.vault_connected)
         updateFolders()
     }
@@ -142,6 +143,7 @@ class IncludedFoldersActivity : SimpleActivity(), RefreshRecyclerViewListener {
         }
         config.vaultRoots = ArrayList()
         VaultManager.clearCache()
+        vaultManager.clearTreeObservers()
         updateFolders()
     }
 }

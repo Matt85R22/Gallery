@@ -3,6 +3,7 @@ package org.fossify.gallery.helpers
 import android.content.ContentResolver
 import android.content.Context
 import android.database.Cursor
+import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.os.Bundle
 import android.os.Environment
@@ -22,6 +23,7 @@ import org.fossify.gallery.models.ThumbnailSection
 import java.io.File
 import java.util.Calendar
 import java.util.Locale
+import kotlin.math.roundToInt
 
 class MediaFetcher(val context: Context) {
     var shouldStop = false
@@ -679,7 +681,7 @@ class MediaFetcher(val context: Context) {
             val dateTaken = entry.lastModified
             val dateModified = entry.lastModified
             val videoDuration = if (getVideoDurations && type == TYPE_VIDEOS) {
-                context.getDuration(vaultManager.uriForPath(path)?.toString() ?: path) ?: 0
+                getVaultVideoDuration(vaultManager.uriForPath(path))
             } else {
                 0
             }
@@ -688,6 +690,28 @@ class MediaFetcher(val context: Context) {
         }
 
         return media
+    }
+
+    // Commons getDuration is MediaStore-based and meaningless for vault documents (its _id
+    // filter could even match an unrelated clip): read the header via MediaMetadataRetriever.
+    private fun getVaultVideoDuration(uri: Uri?): Int {
+        if (uri == null) {
+            return 0
+        }
+        var retriever: MediaMetadataRetriever? = null
+        return try {
+            retriever = MediaMetadataRetriever()
+            retriever.setDataSource(context, uri)
+            val durationMs = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
+            (durationMs / 1000.0).roundToInt()
+        } catch (e: Exception) {
+            0
+        } finally {
+            try {
+                retriever?.release()
+            } catch (e: Exception) {
+            }
+        }
     }
 
     fun getFolderDateTakens(folder: String): HashMap<String, Long> {

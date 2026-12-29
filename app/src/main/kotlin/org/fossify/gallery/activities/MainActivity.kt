@@ -196,6 +196,7 @@ class MainActivity : SimpleActivity(), DirectoryOperationsListener {
     private var mStoredAnimateGifs = true
     private var mStoredCropThumbnails = true
     private var mStoredScrollHorizontally = true
+    private var lastVaultRevision = -1
     private var mStoredTextColor = 0
     private var mStoredPrimaryColor = 0
     private var mStoredStyleString = ""
@@ -311,6 +312,17 @@ class MainActivity : SimpleActivity(), DirectoryOperationsListener {
         if (mStoredScrollHorizontally != config.scrollHorizontally) {
             mLoadedInitialPhotos = false
             binding.directoriesGrid.adapter = null
+            getDirectories()
+        }
+
+        // a provider notification arrived while the screen was hidden (unlock, lazy metadata,
+        // changes made in Cryptomator): quietly reload the folder grid on return
+        VaultManager(this).ensureTreeObservers()
+        val vaultRevision = VaultManager.vaultRevision.get()
+        if (lastVaultRevision == -1) {
+            lastVaultRevision = vaultRevision
+        } else if (vaultRevision != lastVaultRevision && config.vaultRoots.isNotEmpty()) {
+            lastVaultRevision = vaultRevision
             getDirectories()
         }
 
