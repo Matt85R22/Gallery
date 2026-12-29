@@ -284,6 +284,7 @@ class VaultManager(val context: Context) {
         try {
             for (attempt in 1..QUERY_RETRIES) {
                 val entries = queryChildrenOnce(root, childrenUri, path)
+                android.util.Log.d("VaultDbg", "listChildren[$path] attempt=$attempt size=${entries?.size} locked=${entries == null}")
                 if (entries == null) {
                     // locked vault: report empty without wiping anything
                     return emptyList()
