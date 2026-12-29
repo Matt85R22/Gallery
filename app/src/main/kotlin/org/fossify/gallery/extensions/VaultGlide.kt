@@ -87,6 +87,11 @@ private class VaultThumbFetcher(
     companion object {
         private const val MAX_ATTEMPTS = 4
         private const val RETRY_BASE_DELAY_MS = 350L
+
+        // throttling per Cryptomator (scelta di Matt, 30-12): massimo 12 generazioni di
+        // thumbnail in parallelo, cosi il provider non affoga e le aperture a piena
+        // risoluzione dei file non restano schiacciate dietro la coda delle griglie
+        private val thumbSemaphore = java.util.concurrent.Semaphore(12)
     }
 
     private var cancelled = false
@@ -104,9 +109,19 @@ private class VaultThumbFetcher(
                 return
             }
             try {
-                val bitmap = appContext.contentResolver.loadThumbnail(uri, Size(thumbSize, thumbSize), null)
-                Log.d("VaultDbg", "provider thumb OK ${bitmap.width}x${bitmap.height} attempt=$attempt $path")
-                callback.onDataReady(bitmap)
+                thumbSemaphore.acquire()
+                try {
+                    if (cancelled) {
+                        return
+                    }
+                    val bitmap = appContext.contentResolver.loadThumbnail(uri, Size(thumbSize, thumbSize), null)
+                    Log.d("VaultDbg", "provider thumb OK ${bitmap.width}x${bitmap.height} attempt=$attempt $path")
+                    callback.onDataReady(bitmap)
+                    return
+                } finally {
+                    thumbSemaphore.release()
+                }
+            } catch (e: InterruptedException) {
                 return
             } catch (e: Exception) {
                 lastError = e
