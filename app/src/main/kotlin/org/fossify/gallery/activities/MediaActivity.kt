@@ -3,6 +3,7 @@ package org.fossify.gallery.activities
 import android.app.WallpaperManager
 import android.content.Intent
 import android.graphics.Bitmap
+import android.net.Uri
 import android.os.Bundle
 import android.os.Handler
 import android.view.ViewGroup
@@ -82,6 +83,7 @@ import org.fossify.gallery.extensions.mediaDB
 import org.fossify.gallery.extensions.movePathsInRecycleBin
 import org.fossify.gallery.extensions.openPath
 import org.fossify.gallery.extensions.openRecycleBin
+import org.fossify.gallery.extensions.resolveVaultPath
 import org.fossify.gallery.extensions.restoreRecycleBinPaths
 import org.fossify.gallery.extensions.showRecycleBinEmptyingDialog
 import org.fossify.gallery.extensions.showRestoreConfirmationDialog
@@ -975,7 +977,7 @@ class MediaActivity : SimpleActivity(), MediaOperationsListener {
 
             Glide.with(this)
                 .asBitmap()
-                .load(File(path))
+                .load(resolveVaultPath(path).let { if (it.startsWith("content://")) Uri.parse(it) else File(path) })
                 .apply(options)
                 .into(object : SimpleTarget<Bitmap>() {
                     override fun onResourceReady(

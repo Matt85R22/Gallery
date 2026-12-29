@@ -972,7 +972,7 @@ fun Activity.getShortcutImage(tmb: String, drawable: Drawable, callback: () -> U
         val size = resources.getDimension(org.fossify.commons.R.dimen.shortcut_size).toInt()
         val builder = Glide.with(this)
             .asDrawable()
-            .load(tmb)
+            .load(resolveVaultPath(tmb))
             .apply(options)
             .centerCrop()
             .into(size, size)

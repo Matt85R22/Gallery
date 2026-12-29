@@ -20,6 +20,7 @@ import org.fossify.gallery.activities.MediaActivity
 import org.fossify.gallery.extensions.config
 import org.fossify.gallery.extensions.directoryDB
 import org.fossify.gallery.extensions.getFolderNameFromPath
+import org.fossify.gallery.extensions.resolveVaultPath
 import org.fossify.gallery.extensions.widgetsDB
 import org.fossify.gallery.models.Widget
 
@@ -65,7 +66,7 @@ class MyWidgetProvider : AppWidgetProvider() {
                 try {
                     val image = Glide.with(context)
                         .asBitmap()
-                        .load(path)
+                        .load(context.resolveVaultPath(path))
                         .apply(options)
                         .submit(widgetSize, widgetSize)
                         .get()

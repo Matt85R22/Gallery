@@ -12,6 +12,7 @@ import com.bumptech.glide.request.RequestOptions
 import com.bumptech.glide.signature.ObjectKey
 import org.fossify.commons.extensions.getFileKey
 import org.fossify.gallery.R
+import org.fossify.gallery.extensions.resolveVaultPath
 import org.fossify.gallery.databinding.PortraitPhotoItemBinding
 
 class PortraitPhotosAdapter(val context: Context, val photos: ArrayList<String>, val sideElementWidth: Int, val itemClick: (Int, Int) -> Unit) :
@@ -65,7 +66,7 @@ class PortraitPhotosAdapter(val context: Context, val photos: ArrayList<String>,
                     .centerCrop()
 
                 Glide.with(context)
-                    .load(photo)
+                    .load(context.resolveVaultPath(photo))
                     .transition(DrawableTransitionOptions.withCrossFade())
                     .apply(options)
                     .into(portraitPhotoItemThumbnail)
