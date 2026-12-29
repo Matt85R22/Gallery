@@ -17,8 +17,11 @@ import android.content.pm.ShortcutInfo
 import android.content.pm.ShortcutManager
 import android.content.res.Configuration
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.Color
+import android.graphics.Point
 import android.graphics.drawable.Icon
+import android.net.Uri
 import android.os.Bundle
 import android.os.Handler
 import android.provider.MediaStore
@@ -108,12 +111,15 @@ import org.fossify.gallery.extensions.getShortcutImage
 import org.fossify.gallery.extensions.handleMediaManagementPrompt
 import org.fossify.gallery.extensions.hideSystemUI
 import org.fossify.gallery.extensions.isDownloadsFolder
+import org.fossify.gallery.extensions.isPathOnVault
 import org.fossify.gallery.extensions.launchResizeImageDialog
 import org.fossify.gallery.extensions.launchSettings
 import org.fossify.gallery.extensions.mediaDB
 import org.fossify.gallery.extensions.movePathsInRecycleBin
 import org.fossify.gallery.extensions.openEditor
 import org.fossify.gallery.extensions.openPath
+import org.fossify.gallery.extensions.readExif
+import org.fossify.gallery.extensions.resolveVaultPath
 import org.fossify.gallery.extensions.restoreRecycleBinPath
 import org.fossify.gallery.extensions.saveRotatedImageToFile
 import org.fossify.gallery.extensions.setAs
@@ -124,6 +130,7 @@ import org.fossify.gallery.extensions.toggleFileVisibility
 import org.fossify.gallery.extensions.tryCopyMoveFilesTo
 import org.fossify.gallery.extensions.tryDeleteFileDirItem
 import org.fossify.gallery.extensions.updateDBMediaPath
+import org.fossify.gallery.extensions.vaultUriForPath
 import org.fossify.gallery.extensions.updateFavorite
 import org.fossify.gallery.extensions.updateFavoritePaths
 import org.fossify.gallery.fragments.PhotoFragment
@@ -1095,7 +1102,20 @@ class ViewPagerActivity : BaseViewerActivity(), ViewPager.OnPageChangeListener, 
         printHelper.orientation = SCREEN_ORIENTATION_PORTRAIT
 
         try {
-            val resolution = path.getImageResolution(this)
+            val resolvedPath = resolveVaultPath(path)
+            val resolution = if (resolvedPath.startsWith("content://")) {
+                // vault images have no File to peek bounds from, decode bounds through the stream
+                val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                try {
+                    contentResolver.openInputStream(Uri.parse(resolvedPath))?.use {
+                        BitmapFactory.decodeStream(it, null, options)
+                    }
+                } catch (e: Exception) {
+                }
+                if (options.outWidth > 0 && options.outHeight > 0) Point(options.outWidth, options.outHeight) else null
+            } else {
+                path.getImageResolution(this)
+            }
             if (resolution == null) {
                 toast(org.fossify.commons.R.string.unknown_error_occurred)
                 return
@@ -1118,7 +1138,7 @@ class ViewPagerActivity : BaseViewerActivity(), ViewPager.OnPageChangeListener, 
 
             Glide.with(this)
                 .asBitmap()
-                .load(path)
+                .load(resolvedPath)
                 .apply(options)
                 .listener(object : RequestListener<Bitmap> {
                     override fun onLoadFailed(e: GlideException?, model: Any?, target: Target<Bitmap>, isFirstResource: Boolean): Boolean {
@@ -1401,8 +1421,11 @@ class ViewPagerActivity : BaseViewerActivity(), ViewPager.OnPageChangeListener, 
             var flipSides = false
             try {
                 val pathToLoad = getCurrentPath()
-                val exif = ExifInterface(pathToLoad)
-                val orientation = exif.getAttributeInt(ExifInterface.TAG_ORIENTATION, -1)
+                val orientation = if (isPathOnVault(pathToLoad)) {
+                    vaultUriForPath(pathToLoad)?.let { readExif(it) }?.getAttributeInt(ExifInterface.TAG_ORIENTATION, -1) ?: -1
+                } else {
+                    ExifInterface(pathToLoad).getAttributeInt(ExifInterface.TAG_ORIENTATION, -1)
+                }
                 flipSides = orientation == ExifInterface.ORIENTATION_ROTATE_90 || orientation == ExifInterface.ORIENTATION_ROTATE_270
             } catch (e: Exception) {
             }

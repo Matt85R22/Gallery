@@ -710,6 +710,13 @@ fun AppCompatActivity.fixDateTaken(
 }
 
 fun BaseSimpleActivity.saveRotatedImageToFile(oldPath: String, newPath: String, degrees: Int, showToasts: Boolean, callback: () -> Unit) {
+    // rotation rewrites the file in place (or exports through the recycle bin tmp): refused
+    // for vault paths until SAF write operations are implemented
+    if (isPathOnVault(oldPath) || isPathOnVault(newPath)) {
+        warnVaultReadOnly()
+        return
+    }
+
     var newDegrees = degrees
     if (newDegrees < 0) {
         newDegrees += 360
@@ -982,11 +989,12 @@ fun Activity.getShortcutImage(tmb: String, drawable: Drawable, callback: () -> U
 }
 
 fun Activity.showFileOnMap(path: String) {
+    val resolvedPath = resolveVaultPath(path)
     val exif = try {
-        if (path.startsWith("content://")) {
-            ExifInterface(contentResolver.openInputStream(path.toUri())!!)
+        if (resolvedPath.startsWith("content://")) {
+            ExifInterface(contentResolver.openInputStream(resolvedPath.toUri())!!)
         } else {
-            ExifInterface(path)
+            ExifInterface(resolvedPath)
         }
     } catch (e: Exception) {
         showErrorToast(e)
