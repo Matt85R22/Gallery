@@ -760,7 +760,6 @@ fun Context.loadImageBase(
     // pipeline; the viewer pre-resolves to content uris, bypassing the loader on purpose.
     val loadModel = if (useVaultThumbnail && path.startsWith(VAULT_PATH_PREFIX)) {
         ensureVaultGlideLoaderRegistered(applicationContext)
-        android.util.Log.d("VaultDbg", "seam vault thumb model $path")
         path
     } else {
         if (path.startsWith(VAULT_PATH_PREFIX)) {
@@ -814,9 +813,6 @@ fun Context.loadImageBase(
             dataSource: DataSource,
             isFirstResource: Boolean,
         ): Boolean {
-            if (path.startsWith(VAULT_PATH_PREFIX)) {
-                android.util.Log.d("VaultDbg", "display OK dataSource=$dataSource first=$isFirstResource $path")
-            }
             return false
         }
     })

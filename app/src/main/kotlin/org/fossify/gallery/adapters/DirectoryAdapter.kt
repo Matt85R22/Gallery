@@ -74,7 +74,6 @@ import org.fossify.gallery.dialogs.PickMediumDialog
 import org.fossify.gallery.extensions.addNoMedia
 import org.fossify.gallery.extensions.checkAppendingHidden
 import org.fossify.gallery.extensions.config
-import org.fossify.gallery.helpers.VAULT_PATH_PREFIX
 import org.fossify.gallery.extensions.directoryDB
 import org.fossify.gallery.extensions.emptyAndDisableTheRecycleBin
 import org.fossify.gallery.extensions.emptyTheRecycleBin
@@ -893,9 +892,6 @@ class DirectoryAdapter(
                     }
                 )
 
-                if (directory.path.startsWith(VAULT_PATH_PREFIX)) {
-                    android.util.Log.d("VaultDbg", "grid cover ${directory.name} tmb='${directory.tmb}' cnt=${directory.mediaCnt}")
-                }
                 activity.loadImage(
                     type = thumbnailType,
                     path = directory.tmb,                    target = dirThumbnail,
