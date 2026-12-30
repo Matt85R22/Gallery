@@ -88,7 +88,7 @@ class MediaFetcher(val context: Context) {
         return curMedia
     }
 
-    fun getFoldersToScan(): ArrayList<String> {
+    fun getFoldersToScan(forceVaultDiscovery: Boolean = false): ArrayList<String> {
         return try {
             val OTGPath = context.config.OTGPath
             val folders = getLatestFileFolders()
@@ -98,9 +98,17 @@ class MediaFetcher(val context: Context) {
                 Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_PICTURES).toString()
             ).filter { context.getDoesFilePathExist(it, OTGPath) })
 
-            // SAF vault sources (Cryptomator etc.): roots + their directory subtree
+            // SAF vault sources (Cryptomator etc.): roots + their directory subtree.
+            // slice12: the recursive discovery walk is expensive, so it only runs when the
+            // scan is forced (daily, vault-change) or nothing is persisted yet; the daily
+            // force and the tree observer keep new albums surfacing without it every launch
             if (context.config.vaultRoots.isNotEmpty()) {
-                folders.addAll(VaultManager(context).discoverFolders())
+                val vaultManager = VaultManager(context)
+                val persisted = vaultManager.hasPersistedDocIds()
+                android.util.Log.d("VaultDbg", "discovery gate: force=$forceVaultDiscovery persistedIds=$persisted")
+                if (forceVaultDiscovery || !persisted) {
+                    folders.addAll(vaultManager.discoverFolders())
+                }
             }
 
             val filterMedia = context.config.filterMedia

@@ -14,6 +14,7 @@ import android.provider.DocumentsContract
 import org.fossify.commons.extensions.isMediaFile
 import org.fossify.gallery.databases.VaultThumbsDatabase
 import org.fossify.gallery.extensions.config
+import org.fossify.gallery.models.VaultDocId
 import org.fossify.gallery.models.VaultFolderStat
 import java.util.Collections
 import java.util.concurrent.ConcurrentHashMap
@@ -192,8 +193,36 @@ class VaultManager(val context: Context) {
     fun documentIdForPath(path: String): String? {
         docIdMap[path]?.let { return it }
         val root = rootForPath(path) ?: return null
-        return if (path == root.basePath) root.treeDocumentId else null
+        if (path == root.basePath) {
+            return root.treeDocumentId
+        }
+        // slice12: fall back to the persisted map, cold starts do not re-walk the tree
+        return try {
+            VaultThumbsDatabase.getInstance(context).vaultDocIdDao().getDocId(path)?.let {
+                docIdMap[path] = it
+                it
+            }
+        } catch (e: Exception) {
+            null
+        }
     }
+
+    // forget a possibly stale id (ENOENT during open): the next lookup re-resolves it
+    fun invalidateDocId(path: String) {
+        docIdMap.remove(path)
+        try {
+            VaultThumbsDatabase.getInstance(context).vaultDocIdDao().deletePath(path)
+        } catch (e: Exception) {
+        }
+    }
+
+    // persisted ids present -> hydrateVaultOnce can skip the discovery walk
+    fun hasPersistedDocIds(): Boolean =
+        try {
+            VaultThumbsDatabase.getInstance(context).vaultDocIdDao().getCount() > 0
+        } catch (e: Exception) {
+            false
+        }
 
     // size recorded by the last listing of the parent folder, null if never listed
     fun sizeForPath(path: String): Long? = pathSizes[path]
@@ -218,8 +247,13 @@ class VaultManager(val context: Context) {
             VaultThumbsDatabase.getInstance(context).vaultFolderStatDao().deleteUnderPath(basePath, "$basePath/%")
         } catch (e: Exception) {
         }
+        try {
+            VaultThumbsDatabase.getInstance(context).vaultDocIdDao().deleteUnderPath(basePath, "$basePath/%")
+        } catch (e: Exception) {
+        }
         folderStats.keys.filter { it == basePath || it.startsWith("$basePath/") }.forEach { folderStats.remove(it) }
         pathSizes.keys.filter { it.startsWith("$basePath/") }.forEach { pathSizes.remove(it) }
+        docIdMap.keys.filter { it == basePath || it.startsWith("$basePath/") }.forEach { docIdMap.remove(it) }
     }
 
     // The Uri Glide/the viewer must load: content URIs scoped through the granted tree.
@@ -303,6 +337,7 @@ class VaultManager(val context: Context) {
 
     // Rebuilds the docId chain for a path level by level from the tree root.
     private fun walkFromRoot(root: VaultRoot, path: String): Probe {
+        android.util.Log.d("VaultDbg", "walkFromRoot START for '$path'")
         val relative = path.removePrefix(root.basePath).trim('/')
         if (relative.isEmpty()) {
             return Probe.FOUND
@@ -454,6 +489,17 @@ class VaultManager(val context: Context) {
                     try {
                         VaultThumbsDatabase.getInstance(context).vaultFolderStatDao()
                             .insert(VaultFolderStat(parentPath, mediaCount, mediaBytes))
+                    } catch (e: Exception) {
+                    }
+                }
+                // persist the path->docId translations of everything listed (slice12): the
+                // provider's ids survive lock/unlock, so a cold start resolves from the db
+                // instead of walking the tree. An empty (lazy) listing stores nothing.
+                if (entries.isNotEmpty()) {
+                    try {
+                        VaultThumbsDatabase.getInstance(context).vaultDocIdDao().insertAll(
+                            entries.map { VaultDocId(it.path, it.documentId) }
+                        )
                     } catch (e: Exception) {
                     }
                 }

@@ -167,11 +167,32 @@ private fun ensureVaultTile(appContext: Context, path: String, allowFetch: Boole
         }
         val uri = resolveVaultUri(appContext, path)
             ?: return TileOutcome.Failed(fetchError = true)
-        val bytes = try {
+        var bytes = try {
             appContext.contentResolver.openInputStream(uri)?.use { it.readBytes() }
-        } catch (e: Exception) {
-            Log.d("VaultDbg", "tile fetch FAILED $path: ${e.message}")
-            return TileOutcome.Failed(fetchError = true)
+        } catch (e: Exception) {            if (e is java.io.FileNotFoundException) {
+                // slice12 self-heal: a persisted document id can go stale (node deleted and
+                // recreated, vault re-added). Forget the id, re-list the parent to re-resolve
+                // it, retry the open once before giving up.
+                Log.d("VaultDbg", "ENOENT on $path, healing via parent re-list")
+                val vaultManager = VaultManager(appContext)
+                vaultManager.invalidateDocId(path)
+                val parent = path.substringBeforeLast('/', "")
+                if (parent.isNotEmpty()) {
+                    vaultManager.listChildren(parent, null)
+                    try {
+                        resolveVaultUri(appContext, path)?.let { retryUri ->
+                            appContext.contentResolver.openInputStream(retryUri)?.use { it.readBytes() }
+                        }
+                    } catch (e2: Exception) {
+                        null
+                    }
+                } else {
+                    null
+                }
+            } else {
+                Log.d("VaultDbg", "tile fetch FAILED $path: ${e.message}")
+                null
+            }
         }
         if (bytes == null || bytes.size < 12) {
             return TileOutcome.Failed(fetchError = true)

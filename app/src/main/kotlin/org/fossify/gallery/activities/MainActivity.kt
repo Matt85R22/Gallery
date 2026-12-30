@@ -178,6 +178,7 @@ class MainActivity : SimpleActivity(), DirectoryOperationsListener {
     private var mAllowPickingMultiple = false
     private var mIsThirdPartyIntent = false
     private var mIsGettingDirs = false
+    private var vaultRescanRequested = false
     private var mLoadedInitialPhotos = false
     private var mShouldStopFetching = false
 
@@ -249,7 +250,12 @@ class MainActivity : SimpleActivity(), DirectoryOperationsListener {
             padBottomImeAndSystem = listOf(binding.directoriesGrid)
         )
 
-        binding.directoriesRefreshLayout.setOnRefreshListener { getDirectories() }
+        binding.directoriesRefreshLayout.setOnRefreshListener {
+            // a manual pull is the user asking for new albums NOW: force the vault discovery
+            // + counts walk once (slice12: cold starts otherwise trust the persisted caches)
+            vaultRescanRequested = true
+            getDirectories()
+        }
         storeStateVariables()
         checkWhatsNewDialog()
         setupLatestMediaId()
@@ -697,6 +703,13 @@ class MainActivity : SimpleActivity(), DirectoryOperationsListener {
 
         ensureBackgroundThread {
             val vaultManager = VaultManager(applicationContext)
+            if (vaultManager.hasPersistedDocIds()) {
+                // slice12: the persisted path->docId map replaces the discovery walk. New
+                // folders surface via the daily full scan, vault change notifications and
+                // pull-to-refresh; stale ids self-heal on ENOENT (see VaultGlide).
+                android.util.Log.d("VaultDbg", "hydrate skipped: persisted doc ids present")
+                return@ensureBackgroundThread
+            }
             VaultManager.beginScan()
             val folders = try {
                 vaultManager.discoverFolders()
@@ -1286,7 +1299,7 @@ class MainActivity : SimpleActivity(), DirectoryOperationsListener {
             val vdb = org.fossify.gallery.databases.VaultThumbsDatabase.getInstance(this)
             android.util.Log.d(
                 "VaultDbg",
-                "cache db: thumbs=${vdb.vaultThumbDao().getCount()} stats=${vdb.vaultFolderStatDao().getCount()} bytes=${vdb.vaultThumbDao().getTotalBytes() / 1048576}MB"
+                "cache db: thumbs=${vdb.vaultThumbDao().getCount()} stats=${vdb.vaultFolderStatDao().getCount()} docids=${vdb.vaultDocIdDao().getCount()} bytes=${vdb.vaultThumbDao().getTotalBytes() / 1048576}MB"
             )
         } catch (e: Exception) {
             android.util.Log.d("VaultDbg", "cache db probe FAILED: ${e.message}")
@@ -1296,12 +1309,18 @@ class MainActivity : SimpleActivity(), DirectoryOperationsListener {
         lastHandledVaultRevision = vaultRevisionNow
         // revision-triggered rescans get a 10 minute cooldown: notifications can cluster
         // around a scan (unlock, bulk copies), one recheck is enough
-        val forceVaultFullScan = config.vaultLastFullScan == 0L ||
+        val manualRescan = vaultRescanRequested
+        vaultRescanRequested = false
+        val forceVaultFullScan = manualRescan || config.vaultLastFullScan == 0L ||
             (revisionMoved && System.currentTimeMillis() - config.vaultLastFullScan > 10L * 60 * 1000) ||
             System.currentTimeMillis() - config.vaultLastFullScan > VAULT_FULL_SCAN_INTERVAL_MS
         if (forceVaultFullScan) {
             config.vaultLastFullScan = System.currentTimeMillis()
         }
+        android.util.Log.d(
+            "VaultDbg",
+            "scan gate: force=$forceVaultFullScan rev=$vaultRevisionNow lastHandled=$lastHandledVaultRevision tsAgeMin=${(System.currentTimeMillis() - config.vaultLastFullScan) / 60000}"
+        )
 
         try {
             for (directory in dirs) {
@@ -1438,7 +1457,7 @@ class MainActivity : SimpleActivity(), DirectoryOperationsListener {
         } catch (ignored: Exception) {
         }
 
-        val foldersToScan = mLastMediaFetcher!!.getFoldersToScan()
+        val foldersToScan = mLastMediaFetcher!!.getFoldersToScan(forceVaultDiscovery = forceVaultFullScan)
         foldersToScan.remove(FAVORITES)
         foldersToScan.add(0, FAVORITES)
         if (config.showRecycleBinAtFolders) {
@@ -1721,22 +1740,29 @@ class MainActivity : SimpleActivity(), DirectoryOperationsListener {
             } else if (it.path != config.tempFolderPath && (!isRPlus() || isExternalStorageManager())) {
                 // avoid calling file.list() or listfiles() on Android 11+, it became way too slow
                 val children = if (isPathOnVault(it.path)) {
-                    // an EMPTY listing from a vault means nothing: lazy provider still loading
-                    // or locked vault. Treat it as "unknown" (null) so no media row is judged missing.
-                    VaultManager(this).listChildren(it.path, null).map { child -> child.name }.ifEmpty { null }
+                    // slice12.1: the SAF existence probe above already proved the folder. Listing
+                    // every album here turned each launch into ~700 provider queries times the
+                    // number of passes; the persisted folder stats are the authoritative media
+                    // counts and the daily full scan removes albums whose contents vanished.
+                    null
                 } else if (isPathOnOTG(it.path)) {
                     getOTGFolderChildrenNames(it.path)
                 } else {
                     File(it.path).list()?.asList()
                 }
 
-                val hasMediaFile = children?.any {
-                    it != null && (
-                            it.isMediaFile()
-                                    || (it.startsWith("img_", true)
-                                    && File(it).isDirectory)
-                            )
-                } == true
+                val hasMediaFile = if (children == null && isPathOnVault(it.path)) {
+                    // stats>0 keeps the card; unknown-new rows stay too (the daily scan rules)
+                    (VaultManager(this).statsForFolder(it.path)?.first ?: 1) > 0
+                } else {
+                    children?.any {
+                        it != null && (
+                                it.isMediaFile()
+                                        || (it.startsWith("img_", true)
+                                        && File(it).isDirectory)
+                                )
+                    } == true
+                }
 
                 if (!hasMediaFile) {
                     invalidDirs.add(it)

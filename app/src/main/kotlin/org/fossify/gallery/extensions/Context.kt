@@ -763,9 +763,9 @@ fun Context.loadImageBase(
         path
     } else {
         if (path.startsWith(VAULT_PATH_PREFIX)) {
-            // diagnostic: vault path requested without the thumbnail seam (viewer resolves to
-            // a content uri; if it lands in the file pipeline instead we get ENOENT tiles)
-            android.util.Log.d("VaultDbg", "RAW-PATH model path=$path", Throwable("call-site"))
+            // diagnostic: vault path requested without the thumbnail seam (viewer normally
+            // resolves to a content uri; landing here would mean ENOENT tiles)
+            android.util.Log.d("VaultDbg", "RAW-PATH model path=$path")
         }
         resolveVaultPath(path)
     }
@@ -1393,6 +1393,11 @@ fun Context.getDirectorySortingValue(
 }
 
 fun Context.updateDirectoryPath(path: String) {
+    if (path.startsWith(VAULT_PATH_PREFIX)) {
+        // vault folder changes flow through the SAF observers into the gated folder-grid scan;
+        // a full getFilesFrom listing here would hit the provider once per event per album
+        return
+    }
     val mediaFetcher = MediaFetcher(applicationContext)
     val getImagesOnly = false
     val getVideosOnly = false
