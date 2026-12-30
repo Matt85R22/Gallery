@@ -1,7 +1,7 @@
 import com.android.build.api.variant.FilterConfiguration
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 import org.jetbrains.kotlin.gradle.tasks.KotlinCompile
-import org.jetbrains.kotlin.konan.properties.Properties
+import java.util.Properties
 import java.io.FileInputStream
 
 plugins {
@@ -194,6 +194,7 @@ dependencies {
     implementation(libs.avif)
     implementation(libs.avif.integration)
     implementation(libs.heif.integration)
+    implementation(libs.heif.coder)
     implementation(libs.jxl.integration)
     implementation(libs.okio)
     implementation(libs.picasso) {

@@ -1,6 +1,6 @@
 [versions]
 #jetbrains
-kotlin = "2.3.10"
+kotlin = "2.5.0"
 #KSP
 ksp = "2.3.15"
 #Detekt
@@ -27,7 +27,8 @@ animationAndroid = "3.0.5"
 glideCompiler = "5.0.7"
 zjupureWebpdecoder = "2.7.4.16.0"
 jxlDecoder = "2.6.1"
-avifCoder = "2.2.1"
+avifCoder = "3.0.0"
+avifCoderCore = "3.0.2"
 gestureviews = "e706487a14"
 androidsvgAar = "1.4"
 androidphotofilters = "f2f3b444ea"
@@ -38,7 +39,7 @@ okio = "3.18.2"
 picasso = "2.71828"
 subsamplingScaleImageView = "d705c3c4ad"
 #build
-app-build-compileSDKVersion = "36"
+app-build-compileSDKVersion = "37"
 app-build-targetSDK = "36"
 app-build-minimumSDK = "26"
 app-build-javaVersion = "VERSION_17"
@@ -74,11 +75,13 @@ sanselan = { module = "org.apache.sanselan:sanselan", version.ref = "sanselan" }
 apng = { module = "com.github.penfeizhou.android.animation:apng", version.ref = "animationAndroid" }
 awebp = { module = "com.github.penfeizhou.android.animation:awebp", version.ref = "animationAndroid" }
 avif = { module = "com.github.penfeizhou.android.animation:avif", version.ref = "animationAndroid" }
+kotlin-gradle-plugin = { module = "org.jetbrains.kotlin:kotlin-gradle-plugin", version.ref = "kotlin" }
 glide-compiler = { module = "com.github.bumptech.glide:ksp", version.ref = "glideCompiler" }
 zjupure-webpdecoder = { module = "com.github.zjupure:webpdecoder", version.ref = "zjupureWebpdecoder" }
 picasso = { module = "com.squareup.picasso:picasso", version.ref = "picasso" }
 avif-integration = { group = "com.github.bumptech.glide", name = "avif-integration", version.ref = "glideCompiler" }
 heif-integration = { group = "io.github.awxkee", name = "avif-coder-glide", version.ref = "avifCoder" }
+heif-coder = { group = "io.github.awxkee", name = "avif-coder", version.ref = "avifCoderCore" }
 jxl-integration = { group = "io.github.awxkee", name = "jxl-coder-glide", version.ref = "jxlDecoder" }
 [bundles]
 room = [

@@ -21,3 +21,9 @@ native <methods>;
 
 # Reprint
 -keep class com.github.ajalt.reprint.module.** { *; }
+# FingerprintManager removed from the SDK stubs in API 37 (reprint references it;
+# the module only runs the legacy path below API 28, BiometricPrompt covers newer)
+-dontwarn android.hardware.fingerprint.FingerprintManager$AuthenticationCallback
+-dontwarn android.hardware.fingerprint.FingerprintManager$AuthenticationResult
+-dontwarn android.hardware.fingerprint.FingerprintManager$CryptoObject
+-dontwarn android.hardware.fingerprint.FingerprintManager
