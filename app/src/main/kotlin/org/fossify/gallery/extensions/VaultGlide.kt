@@ -3,6 +3,7 @@ package org.fossify.gallery.extensions
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.ImageDecoder
 import android.net.Uri
 import android.os.Build
 import android.os.Handler
@@ -26,6 +27,7 @@ import org.fossify.gallery.helpers.VAULT_PATH_PREFIX
 import org.fossify.gallery.helpers.VaultManager
 import org.fossify.gallery.models.VaultThumb
 import java.io.ByteArrayOutputStream
+import java.nio.ByteBuffer
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
@@ -148,7 +150,9 @@ private fun ensureVaultTile(appContext: Context, path: String, allowFetch: Boole
         Log.d("VaultDbg", "tile skip RAW/undecodable $path")
         return TileOutcome.Failed(fetchError = false)
     }
-    if (!force) {
+    // a cover chosen by the user always renders, even beyond the auto-preview size cap
+    val forceFetch = force || VaultManager(appContext).isCustomAlbumCover(path)
+    if (!forceFetch) {
         val size = VaultManager(appContext).sizeForPath(path)
         if (size != null && size > VaultManager.MAX_AUTO_PREVIEW_BYTES) {
             Log.d("VaultDbg", "tile skip BIG size=$size $path")
@@ -198,16 +202,36 @@ private fun ensureVaultTile(appContext: Context, path: String, allowFetch: Boole
             return TileOutcome.Failed(fetchError = true)
         }
         val coder = Coder()
-        val bitmap = try {
+        var firstError: Exception? = null
+        var bitmap: Bitmap? = try {
             if (coder.isHeif(bytes) || coder.isAvif(bytes)) {
                 coder.decodeSampled(bytes, VAULT_TILE_PX, VAULT_TILE_PX)
             } else {
                 decodeSampledBytes(bytes, VAULT_TILE_PX)
             }
         } catch (e: Exception) {
-            Log.d("VaultDbg", "tile decode FAILED $path: ${e.message}")
+            firstError = e
             null
-        } ?: return TileOutcome.Failed(fetchError = false)
+        }
+        if (bitmap == null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            // software coder rejects some color tags (e.g. HEIC with Bt470Bg matrix
+            // coefficients): the platform decoder handles them, use it as fallback
+            bitmap = try {
+                ImageDecoder.decodeBitmap(ImageDecoder.createSource(ByteBuffer.wrap(bytes))) { decoder, _, _ ->
+                    decoder.setTargetSampleSize(1)
+                }
+            } catch (e: Exception) {
+                Log.d("VaultDbg", "tile platform decode FAILED too $path: ${e.message}")
+                null
+            }
+            if (bitmap != null) {
+                firstError = null
+            }
+        }
+        bitmap ?: run {
+            firstError?.let { Log.d("VaultDbg", "tile decode FAILED $path: ${it.message}") }
+            return TileOutcome.Failed(fetchError = false)
+        }
 
         val blob = compressWebp(bitmap)
         try {

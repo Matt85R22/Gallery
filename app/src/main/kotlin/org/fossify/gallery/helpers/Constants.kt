@@ -213,6 +213,10 @@ const val VAULT_PATH_PREFIX = "/vault"
 const val VAULT_ROOTS = "vault_roots"
 const val VAULT_LAST_FULL_SCAN = "vault_last_full_scan"
 
+// fork identity shown in About > Version as "<VERSION_NAME> (<label>)" (per Matt, 30-12):
+// bump this with every functional slice, e.g. s15-fork-matt; gradle VERSION_NAME stays
+const val VAULT_BUILD_LABEL = "s14-fork-matt"
+
 // how stale persisted vault folder counts may get before a scan re-lists everything
 const val VAULT_FULL_SCAN_INTERVAL_MS = 24L * 60 * 60 * 1000
 

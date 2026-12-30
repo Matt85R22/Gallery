@@ -48,6 +48,7 @@ import org.fossify.gallery.dialogs.ResizeWithPathDialog
 import org.fossify.gallery.helpers.DIRECTORY
 import org.fossify.gallery.helpers.RECYCLE_BIN
 import org.fossify.gallery.helpers.TEMP_FOLDER_NAME
+import org.fossify.gallery.helpers.VAULT_BUILD_LABEL
 import org.fossify.gallery.models.DateTaken
 import java.io.*
 import java.text.SimpleDateFormat
@@ -151,7 +152,8 @@ fun SimpleActivity.launchAbout() {
         faqItems.removeIf { it.text == R.string.faq_8_text }
     }
 
-    startAboutActivity(R.string.app_name, licenses, BuildConfig.VERSION_NAME, faqItems, true)
+    // About > Version shows the fork identity too (VAULT_BUILD_LABEL), see Constants
+    startAboutActivity(R.string.app_name, licenses, "${BuildConfig.VERSION_NAME} ($VAULT_BUILD_LABEL)", faqItems, true)
 }
 
 fun BaseSimpleActivity.handleMediaManagementPrompt(callback: () -> Unit) {

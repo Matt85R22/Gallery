@@ -685,16 +685,25 @@ class MediaFetcher(val context: Context) {
             candidates.add(entry)
         }
 
-        val chosen = if (coverOnly) {
-            // cover rules (per Matt): skip videos, skip RAW, skip originals over 10MB;
-            // if nothing qualifies the album simply keeps its black cover
-            candidates
-                .filter {
-                    !it.name.isVideoFast() && !it.name.isRawFast() &&
-                        it.size <= VaultManager.MAX_AUTO_PREVIEW_BYTES
-                }
-                .maxByOrNull { it.lastModified }
-                ?.let { listOf(it) } ?: emptyList()
+        val chosen: List<VaultEntry> = if (coverOnly) {
+            // a cover the user picked in the photo detail wins over the automatic choice,
+            // as long as the file is still in the listing; if it vanished, forget it
+            val custom = vaultManager.customCoverFor(folder)
+            val customEntry: VaultEntry? = custom?.let { c -> entries.firstOrNull { !it.isDirectory && it.path == c } }
+            if (custom != null && customEntry == null) {
+                android.util.Log.d("VaultDbg", "custom cover gone, reverting to auto $folder")
+                vaultManager.clearCustomAlbumCover(folder)
+            }
+            customEntry?.let { listOf(it) }
+                ?: candidates
+                    // cover rules (per Matt): skip videos, skip RAW, skip originals over 10MB;
+                    // if nothing qualifies the album simply keeps its black cover
+                    .filter {
+                        !it.name.isVideoFast() && !it.name.isRawFast() &&
+                            it.size <= VaultManager.MAX_AUTO_PREVIEW_BYTES
+                    }
+                    .maxByOrNull { it.lastModified }
+                    ?.let { listOf(it) } ?: emptyList()
         } else {
             candidates
         }
@@ -713,19 +722,21 @@ class MediaFetcher(val context: Context) {
             val path = entry.path
             val dateTaken = entry.lastModified
             val dateModified = entry.lastModified
-            val videoDuration = if (getVideoDurations && type == TYPE_VIDEOS) {
-                getVaultVideoDuration(vaultManager.uriForPath(path))
-            } else {
-                0
-            }
+            // NEVER read vault video durations: MediaMetadataRetriever over a SAF uri pulls
+            // the whole encrypted stream (moov at the end of big clips) - an album like MGR
+            // took 4+ minutes for 23 videos and Valdaora never finished at all, so the grid
+            // stayed on the single cached cover row. Duration 0 just hides the label.
+            val videoDuration = 0
             val isFavorite = favoritePaths.contains(path)
             media.add(Medium(null, filename, path, folder, dateModified, dateTaken, entry.size, type, videoDuration, isFavorite, 0L, 0L))
         }
 
+        android.util.Log.d("VaultDbg", "getMediaOnVault entries=${entries.size} candidates=${candidates.size} out=${media.size} coverOnly=$coverOnly stopped=${shouldStop} folder=$folder")
         return media
     }
 
     // Commons getDuration is MediaStore-based and meaningless for vault documents (its _id
+    // filter could even match an unrelated clip): read the header via MediaMetadataRetriever.
     // filter could even match an unrelated clip): read the header via MediaMetadataRetriever.
     private fun getVaultVideoDuration(uri: Uri?): Int {
         if (uri == null) {

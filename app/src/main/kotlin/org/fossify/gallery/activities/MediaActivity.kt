@@ -6,6 +6,7 @@ import android.graphics.Bitmap
 import android.net.Uri
 import android.os.Bundle
 import android.os.Handler
+import android.util.Log
 import android.view.ViewGroup
 import android.widget.RelativeLayout
 import androidx.core.net.toUri
@@ -133,6 +134,10 @@ class MediaActivity : SimpleActivity(), MediaOperationsListener {
     private var mShowAll = false
     private var mLoadedInitialPhotos = false
     private var lastVaultRevision = -1
+    // a vault album whose full fetch was cancelled (entering the viewer pauses the activity
+    // while the listing is still running): the grid shows only the cached cover row, so the
+    // next resume must fetch again no matter what the upstream load guards say
+    private var mVaultFetchInterrupted = false
     private var mShowLoadingIndicator = true
     private var mWasFullscreenViewOpen = false
     private var mLastSearchedText = ""
@@ -237,6 +242,12 @@ class MediaActivity : SimpleActivity(), MediaOperationsListener {
                 }
             }
         }
+        if (mVaultFetchInterrupted && isPathOnVault(mPath)) {
+            Log.d("VaultDbg", "resume: retrying interrupted vault album fetch path=$mPath")
+            mVaultFetchInterrupted = false
+            mLoadedInitialPhotos = false
+            getMedia()
+        }
         if (mStoredAnimateGifs != config.animateGifs) {
             getMediaAdapter()?.updateAnimateGifs(config.animateGifs)
         }
@@ -312,6 +323,11 @@ class MediaActivity : SimpleActivity(), MediaOperationsListener {
         mLastMediaHandler.removeCallbacksAndMessages(null)
 
         if (!mMedia.isEmpty()) {
+            // cancelling here used to strand vault albums on their single cached cover row:
+            // the fetch was killed mid-listing and upstream never retried visibly
+            if (isPathOnVault(mPath) && mMedia.filterIsInstance<Medium>().size <= 1) {
+                mVaultFetchInterrupted = true
+            }
             mCurrAsyncTask?.stopFetching()
         }
     }
@@ -727,6 +743,9 @@ class MediaActivity : SimpleActivity(), MediaOperationsListener {
                 } else {
                     gotMedia(it, true)
                 }
+                if (isPathOnVault(mPath)) {
+                    Log.d("VaultDbg", "album cached rows=${it.size} path=$mPath")
+                }
                 startAsyncTask()
             }
         }
@@ -1080,6 +1099,12 @@ class MediaActivity : SimpleActivity(), MediaOperationsListener {
 
     private fun gotMedia(media: ArrayList<ThumbnailItem>, isFromCache: Boolean) {
         mIsGettingMedia = false
+        if (!isFromCache) {
+            mVaultFetchInterrupted = false
+        }
+        if (isPathOnVault(mPath)) {
+            Log.d("VaultDbg", "gotMedia n=${media.filterIsInstance<Medium>().size} fromCache=$isFromCache path=$mPath")
+        }
         checkLastMediaChanged()
         mMedia = media
 

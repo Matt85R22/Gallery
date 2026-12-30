@@ -14,6 +14,8 @@ import android.provider.DocumentsContract
 import org.fossify.commons.extensions.isMediaFile
 import org.fossify.gallery.databases.VaultThumbsDatabase
 import org.fossify.gallery.extensions.config
+import org.fossify.gallery.extensions.directoryDB
+import org.fossify.gallery.models.VaultAlbumCover
 import org.fossify.gallery.models.VaultDocId
 import org.fossify.gallery.models.VaultFolderStat
 import java.util.Collections
@@ -62,6 +64,15 @@ class VaultManager(val context: Context) {
         // come from the stored rows anymore and reads them here instead
         private val folderStats: MutableMap<String, Pair<Int, Long>> = ConcurrentHashMap()
 
+        // album path -> user-picked cover image path (detail-menu "use as album cover"),
+        // persisted in vault_covers; overrides the automatic newest-eligible choice
+        private val customCovers: MutableMap<String, String> = ConcurrentHashMap()
+        private val customCoversLoaded = AtomicBoolean(false)
+
+        // bumped on every user cover pick: MainActivity reloads its directory rows when it
+        // resumes and finds the counter moved (the rows it holds would stay stale otherwise)
+        val coverChanges = AtomicInteger(0)
+
         // set while a scan is running; listChildren() records folders whose cursor came back
         // empty (legit with lazy providers) so a retry/rescan policy can act on it
         private val scanActive = AtomicBoolean(false)
@@ -95,6 +106,8 @@ class VaultManager(val context: Context) {
             docIdMap.clear()
             pathSizes.clear()
             folderStats.clear()
+            customCovers.clear()
+            customCoversLoaded.set(false)
             observedUris.values.forEach {
                 try {
                     // unregister needs the resolver, done opportunistically; observers die with the process
@@ -254,6 +267,79 @@ class VaultManager(val context: Context) {
         folderStats.keys.filter { it == basePath || it.startsWith("$basePath/") }.forEach { folderStats.remove(it) }
         pathSizes.keys.filter { it.startsWith("$basePath/") }.forEach { pathSizes.remove(it) }
         docIdMap.keys.filter { it == basePath || it.startsWith("$basePath/") }.forEach { docIdMap.remove(it) }
+        try {
+            VaultThumbsDatabase.getInstance(context).vaultCoverDao().getAll()
+                .map { it.albumPath }
+                .filter { it == basePath || it.startsWith("$basePath/") }
+                .forEach { album ->
+                    VaultThumbsDatabase.getInstance(context).vaultCoverDao().deleteAlbum(album)
+                    customCovers.remove(album)
+                }
+        } catch (e: Exception) {
+        }
+    }
+
+    // ---- user-picked album covers (persisted in vault_covers, mirrored in RAM) ----
+
+    fun ensureCustomCoversLoaded() {
+        if (!customCoversLoaded.compareAndSet(false, true)) {
+            return
+        }
+        try {
+            VaultThumbsDatabase.getInstance(context).vaultCoverDao().getAll().forEach {
+                customCovers[it.albumPath] = it.coverPath
+            }
+        } catch (e: Exception) {
+            customCoversLoaded.set(false)
+        }
+    }
+
+    fun customCoverFor(albumPath: String): String? {
+        ensureCustomCoversLoaded()
+        return customCovers[albumPath]
+    }
+
+    // true when this media path is the chosen cover of the album it lives in (the tile
+    // loader then ignores the auto-preview size cap: a chosen cover always renders)
+    fun isCustomAlbumCover(path: String): Boolean {
+        val album = path.substringBeforeLast('/', "")
+        return album.isNotEmpty() && customCoverFor(album) == path
+    }
+
+    // store the choice and point the gallery.db directory row at it right away, so the
+    // folder grid shows the new cover on its next bind without waiting for a rescan.
+    // Safe from any thread: RAM is updated synchronously (the grid refresher reads it),
+    // the db writes hop off the caller thread because Room forbids main-thread access
+    fun setCustomAlbumCover(albumPath: String, coverPath: String) {
+        customCovers[albumPath] = coverPath
+        coverChanges.incrementAndGet()
+        Thread {
+            try {
+                VaultThumbsDatabase.getInstance(context).vaultCoverDao().insert(VaultAlbumCover(albumPath, coverPath))
+            } catch (e: Exception) {
+                android.util.Log.d("VaultDbg", "custom cover db insert FAILED $albumPath: ${e.message}")
+            }
+            try {
+                val dir = context.directoryDB.getAll().firstOrNull { it.path == albumPath }
+                if (dir != null) {
+                    context.directoryDB.updateDirectory(albumPath, coverPath, dir.mediaCnt, dir.modified, dir.taken, dir.size, dir.types, dir.sortValue)
+                    android.util.Log.d("VaultDbg", "custom cover set album=$albumPath cover=$coverPath dbTmb=${context.directoryDB.getDirectoryThumbnail(albumPath)}")
+                } else {
+                    android.util.Log.d("VaultDbg", "custom cover set but NO directory row album=$albumPath")
+                }
+            } catch (e: Exception) {
+                android.util.Log.d("VaultDbg", "custom cover directory update FAILED: ${e.message}")
+            }
+        }.apply { name = "custom-cover-set" }.start()
+    }
+
+    // the chosen file vanished from the listing: forget it, the scan re-picks automatically
+    fun clearCustomAlbumCover(albumPath: String) {
+        customCovers.remove(albumPath)
+        try {
+            VaultThumbsDatabase.getInstance(context).vaultCoverDao().deleteAlbum(albumPath)
+        } catch (e: Exception) {
+        }
     }
 
     // The Uri Glide/the viewer must load: content URIs scoped through the granted tree.

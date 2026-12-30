@@ -209,6 +209,7 @@ class MainActivity : SimpleActivity(), DirectoryOperationsListener {
     private var mStoredCropThumbnails = true
     private var mStoredScrollHorizontally = true
     private var lastVaultRevision = -1
+    private var lastCoverChangeCount = 0
     private var mStoredTextColor = 0
     private var mStoredPrimaryColor = 0
     private var mStoredStyleString = ""
@@ -333,9 +334,25 @@ class MainActivity : SimpleActivity(), DirectoryOperationsListener {
         }
 
         // a provider notification arrived while the screen was hidden (unlock, lazy metadata,
-        // changes made in Cryptomator): quietly reload the folder grid on return
+        // changes made in Cryptomator): quietly reload the folder grid on return. Apply the
+        // user-picked covers to the in-memory rows too: they are the adapter's data source,
+        // a plain notify would keep showing the old thumbnail (cover-pick bug, 30-12)
         VaultManager(this).ensureTreeObservers()
-        VaultManager.gridRefresher = { binding.directoriesGrid.adapter?.notifyDataSetChanged() }
+        VaultManager.gridRefresher = {
+            val vaultManager = VaultManager(this@MainActivity)
+            mDirs.forEach { dir ->
+                if (dir.path.startsWith(VAULT_PATH_PREFIX)) {
+                    vaultManager.customCoverFor(dir.path)?.let { cover -> dir.tmb = cover }
+                }
+            }
+            getRecyclerAdapter()?.notifyDataSetChanged()
+        }
+        // a cover picked in the photo detail while this screen was paused: reload the rows
+        val coverChangeCount = VaultManager.coverChanges.get()
+        if (coverChangeCount != lastCoverChangeCount) {
+            lastCoverChangeCount = coverChangeCount
+            getDirectories()
+        }
         hydrateVaultOnce()
         val vaultRevision = VaultManager.vaultRevision.get()
         if (lastVaultRevision == -1) {
@@ -1346,6 +1363,13 @@ class MainActivity : SimpleActivity(), DirectoryOperationsListener {
                 if (directory.path.startsWith(VAULT_PATH_PREFIX) && !forceVaultFullScan &&
                     VaultManager(this).statsForFolder(directory.path) != null
                 ) {
+                    // a user-picked cover must survive these write-backs of the in-memory row:
+                    // keep memory and db aligned without listing anything
+                    val customCover = VaultManager(this).customCoverFor(directory.path)
+                    if (customCover != null && directory.tmb != customCover) {
+                        directory.tmb = customCover
+                        updateDBDirectory(directory)
+                    }
                     continue
                 }
 

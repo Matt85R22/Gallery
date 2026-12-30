@@ -285,4 +285,6 @@
     <string name="vault_thumb_cache_exported">Cache miniature del vault esportata</string>
     <string name="vault_thumb_cache_imported">Cache miniature del vault importata</string>
     <string name="vault_thumb_cache_failed">Operazione sulla cache miniature del vault non riuscita</string>
+    <string name="set_as_album_cover">Usa come copertina album</string>
+    <string name="album_cover_set">Copertina album aggiornata</string>
 </resources>

@@ -21,11 +21,19 @@ fun exportVaultThumbDb(context: Context, uri: Uri, onResult: (Boolean) -> Unit) 
     Thread {
         var ok = false
         try {
-            // fold the WAL back into the main file so the exported single file is complete
-            val db = VaultThumbsDatabase.getInstance(appContext)
-            db.openHelper.writableDatabase.execSQL("PRAGMA wal_checkpoint(TRUNCATE)")
+            // fold the WAL back into the main file so the exported single file is complete.
+            // Room's SupportSQLiteDatabase wrapper exposes neither rawQuery nor the inner
+            // framework db, and execSQL rejects result-returning statements, so checkpoint
+            // through a throwaway second connection (legal in WAL mode).
             val file = appContext.getDatabasePath(DB_NAME)
             if (file.exists()) {
+                try {
+                    SQLiteDatabase.openDatabase(file.path, null, SQLiteDatabase.OPEN_READWRITE)
+                        .use { it.rawQuery("PRAGMA wal_checkpoint(TRUNCATE)", null).use { c -> c.moveToFirst() } }
+                } catch (e: Exception) {
+                    // a stale-but-valid snapshot is still worth copying
+                    Log.d(TAG, "thumb db checkpoint skipped", e)
+                }
                 appContext.contentResolver.openOutputStream(uri)?.use { out ->
                     file.inputStream().use { it.copyTo(out) }
                     ok = true

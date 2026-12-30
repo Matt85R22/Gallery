@@ -55,6 +55,7 @@ import org.fossify.commons.extensions.getDataColumn
 import org.fossify.gallery.extensions.getDoesFilePathExist
 import org.fossify.commons.extensions.getDuration
 import org.fossify.commons.extensions.getFilenameFromPath
+import org.fossify.commons.extensions.isImageFast
 import org.fossify.commons.extensions.getFinalUriFromPath
 import org.fossify.commons.extensions.getImageResolution
 import org.fossify.gallery.extensions.getIsPathDirectory
@@ -112,6 +113,7 @@ import org.fossify.gallery.extensions.handleMediaManagementPrompt
 import org.fossify.gallery.extensions.hideSystemUI
 import org.fossify.gallery.extensions.isDownloadsFolder
 import org.fossify.gallery.extensions.generateVaultTileNow
+import org.fossify.gallery.helpers.VaultManager
 import org.fossify.gallery.extensions.isPathOnVault
 import org.fossify.gallery.extensions.launchResizeImageDialog
 import org.fossify.gallery.extensions.launchSettings
@@ -306,6 +308,7 @@ class ViewPagerActivity : BaseViewerActivity(), ViewPager.OnPageChangeListener, 
                 findItem(R.id.menu_rotate).isVisible = currentMedium.isImage() && visibleBottomActions and BOTTOM_ACTION_ROTATE == 0
                 findItem(R.id.menu_set_as).isVisible = visibleBottomActions and BOTTOM_ACTION_SET_AS == 0
                 findItem(R.id.menu_copy_to_clipboard).isVisible = currentMedium.isImage()
+                findItem(R.id.menu_set_album_cover).isVisible = isPathOnVault(currentMedium.path) && currentMedium.isImage()
                 findItem(R.id.menu_copy_to).isVisible = visibleBottomActions and BOTTOM_ACTION_COPY == 0
                 findItem(R.id.menu_move_to).isVisible = visibleBottomActions and BOTTOM_ACTION_MOVE == 0
                 findItem(R.id.menu_save_as).isVisible = rotationDegrees != 0
@@ -384,6 +387,7 @@ class ViewPagerActivity : BaseViewerActivity(), ViewPager.OnPageChangeListener, 
                 R.id.menu_resize -> resizeImage()
                 R.id.menu_settings -> launchSettings()
                 R.id.menu_copy_to_clipboard -> copyImageToClipboard()
+                R.id.menu_set_album_cover -> setAsAlbumCover()
                 else -> return@setOnMenuItemClickListener false
             }
             return@setOnMenuItemClickListener true
@@ -1179,6 +1183,21 @@ class ViewPagerActivity : BaseViewerActivity(), ViewPager.OnPageChangeListener, 
         val imagePath = getCurrentMedium()?.path ?: return
         val clip = ClipData.newUri(contentResolver, "Image", getFinalUriFromPath(imagePath, BuildConfig.APPLICATION_ID))
         clipboard.setPrimaryClip(clip)
+    }
+
+    // per Matt: pin any picture inside a vault album as ITS cover (the auto rule only takes
+    // the newest eligible file; a chosen one sticks until replaced). Persisted in the tile
+    // cache db, folder grid updated through the directory row and warmed immediately.
+    private fun setAsAlbumCover() {
+        val path = getCurrentMedium()?.path ?: getCurrentPath()
+        if (!isPathOnVault(path) || !path.isImageFast()) {
+            return
+        }
+        val albumPath = path.getParentPath()
+        VaultManager(this).setCustomAlbumCover(albumPath, path)
+        generateVaultTileNow(this, path)
+        toast(R.string.album_cover_set, Toast.LENGTH_SHORT)
+        VaultManager.gridRefresher?.invoke()
     }
 
     private fun checkDeleteConfirmation() {
