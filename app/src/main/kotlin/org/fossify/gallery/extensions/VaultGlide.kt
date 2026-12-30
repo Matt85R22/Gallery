@@ -136,8 +136,10 @@ private fun ensureVaultTile(appContext: Context, path: String, allowFetch: Boole
         dao.getByKey(key)?.let { cached ->
             BitmapFactory.decodeByteArray(cached.blob, 0, cached.blob.size)?.let { bitmap ->
                 dao.touch(key, System.currentTimeMillis())
+                Log.d("VaultDbg", "tile hit $path")
                 return TileOutcome.Ready(bitmap)
             }
+            Log.d("VaultDbg", "tile blob undecodable, regenerating $path")
         }
     } catch (e: Exception) {
         Log.d("VaultDbg", "tile db read failed $path: ${e.message}")
@@ -306,6 +308,7 @@ private class VaultTileFetcher(
     private var cancelled = false
 
     override fun loadData(priority: Priority, callback: DataFetcher.DataCallback<in Bitmap>) {
+        Log.d("VaultDbg", "fetcher start $path")
         when (val outcome = ensureVaultTile(appContext, path, allowFetch = true)) {
             is TileOutcome.Ready -> callback.onDataReady(outcome.bitmap)
             is TileOutcome.Failed -> {

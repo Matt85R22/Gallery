@@ -1282,6 +1282,15 @@ class MainActivity : SimpleActivity(), DirectoryOperationsListener {
         // scan does not re-list vault albums at all. A full re-list happens once a day, on
         // the very first run, or when a provider pushed a change since the last scan.
         VaultManager(this).loadPersistedFolderStats()
+        try {
+            val vdb = org.fossify.gallery.databases.VaultThumbsDatabase.getInstance(this)
+            android.util.Log.d(
+                "VaultDbg",
+                "cache db: thumbs=${vdb.vaultThumbDao().getCount()} stats=${vdb.vaultFolderStatDao().getCount()} bytes=${vdb.vaultThumbDao().getTotalBytes() / 1048576}MB"
+            )
+        } catch (e: Exception) {
+            android.util.Log.d("VaultDbg", "cache db probe FAILED: ${e.message}")
+        }
         val vaultRevisionNow = VaultManager.vaultRevision.get()
         val forceVaultFullScan = config.vaultLastFullScan == 0L ||
             (lastHandledVaultRevision != -1 && lastHandledVaultRevision != vaultRevisionNow) ||
@@ -1355,8 +1364,16 @@ class MainActivity : SimpleActivity(), DirectoryOperationsListener {
                 // cover-only vault rows cannot express the album totals through one stored
                 // Medium: restore count and bytes from the listing metadata (no downloads)
                 val newDir = if (directory.path.startsWith(VAULT_PATH_PREFIX)) {
-                    VaultManager(this).statsForFolder(directory.path)
-                        ?.let { newDirRaw.copy(mediaCnt = it.first, size = it.second) } ?: newDirRaw
+                    VaultManager(this).statsForFolder(directory.path)?.let { stats ->
+                        var updated = newDirRaw.copy(mediaCnt = stats.first, size = stats.second)
+                        if (curMedia.isEmpty() && stats.first > 0 && updated.tmb.isNotEmpty()) {
+                            // media exists but nothing qualifies as a cover (video/RAW/heavy
+                            // files only): drop stale thumbnails so the grid shows the black
+                            // placeholder instead of a dangling path (triangle icon)
+                            updated = updated.copy(tmb = "")
+                        }
+                        updated
+                    } ?: newDirRaw
                 } else {
                     newDirRaw
                 }
@@ -1376,8 +1393,6 @@ class MainActivity : SimpleActivity(), DirectoryOperationsListener {
                     types = newDir.types
                     sortValue = getDirectorySortingValue(curMedia, path, name, size, mediaCnt)
                 }
-
-                setupAdapter(dirs)
 
                 // update directories and media files in the local db, delete invalid items. Intentionally creating a new thread
                 updateDBDirectory(directory)
@@ -1502,7 +1517,6 @@ class MainActivity : SimpleActivity(), DirectoryOperationsListener {
             )
             val newDir = vaultStats?.let { newDirRaw.copy(mediaCnt = it.first, size = it.second) } ?: newDirRaw
             dirs.add(newDir)
-            setupAdapter(dirs)
 
             // make sure to create a new thread for these operations, dont just use the common bg thread
             Thread {
@@ -1515,6 +1529,11 @@ class MainActivity : SimpleActivity(), DirectoryOperationsListener {
                 }
             }.start()
         }
+
+        // one refresh after the scan loops: rebinding the adapter per scanned directory (the
+        // upstream behavior, fine for fast MediaStore scans) turned the slow vault scan into a
+        // rebind storm that kept cancelling Glide tile loads for minutes -> black covers
+        setupAdapter(dirs)
 
         mLoadedInitialPhotos = true
         if (config.appRunCount > 1) {
