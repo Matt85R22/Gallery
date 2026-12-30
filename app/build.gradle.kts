@@ -193,6 +193,7 @@ dependencies {
     implementation(libs.apng)
     implementation(libs.avif)
     implementation(libs.avif.integration)
+    implementation(libs.heif.integration)
     implementation(libs.jxl.integration)
     implementation(libs.okio)
     implementation(libs.picasso) {
