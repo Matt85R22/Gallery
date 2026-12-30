@@ -67,10 +67,12 @@
     <string name="manage_included_folders">Manage included folders</string>
     <string name="add_folder">Add folder</string>
     <string name="connect_vault">Connect vault</string>
+    <string name="manage_vaults">Manage vaults</string>
+    <string name="no_vault_connected">None connected</string>
+    <string name="vault_activity_placeholder">No vault connected yet. Tap + to pick a folder from a document provider such as Cryptomator.</string>
     <string name="vault">Vault</string>
     <string name="vault_locked_format">%1$s is locked. Unlock it in Cryptomator to see its contents.</string>
     <string name="vault_read_only">Vault contents are read-only</string>
-    <string name="disconnect_vaults">Disconnect vaults</string>
     <string name="vault_connected">Vault connected</string>
     <string name="vault_connect_failed">Unable to access the selected vault</string>
     <string name="export_vault_thumb_cache">Export vault thumbnail cache</string>

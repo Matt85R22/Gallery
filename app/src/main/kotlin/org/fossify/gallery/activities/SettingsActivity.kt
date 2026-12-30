@@ -60,6 +60,7 @@ class SettingsActivity : SimpleActivity() {
         setupFileLoadingPriority()
         setupManageIncludedFolders()
         setupManageExcludedFolders()
+        setupManageVaults()
         setupManageHiddenFolders()
         setupSearchAllFiles()
         setupShowHiddenItems()
@@ -222,6 +223,18 @@ class SettingsActivity : SimpleActivity() {
             handleExcludedFolderPasswordProtection {
                 startActivity(Intent(this, ExcludedFoldersActivity::class.java))
             }
+        }
+    }
+
+    // show the connected vault folders (provider display names, e.g. "Foto" or "mycloud")
+    // right on the settings row, so it is visible at a glance whether one is connected
+    private fun setupManageVaults() {
+        val roots = config.vaultRoots
+        binding.settingsManageVault.text =
+            if (roots.isEmpty()) getString(R.string.no_vault_connected) else roots.joinToString(", ") { it.label }
+
+        binding.settingsManageVaultHolder.setOnClickListener {
+            startActivity(Intent(this, ManageVaultActivity::class.java))
         }
     }
 

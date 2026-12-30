@@ -271,4 +271,18 @@
     <string name="open_system_default_player">Apri app lettore predefinita</string>
     <string name="video_no_sound">Questo video non ha audio</string>
     <string name="on_video_tap">Al tocco del video</string>
+    <string name="connect_vault">Collega vault</string>
+    <string name="manage_vaults">Gestisci vault</string>
+    <string name="no_vault_connected">Nessun vault collegato</string>
+    <string name="vault_activity_placeholder">Nessun vault collegato. Tocca + per scegliere una cartella da un provider di documenti come Cryptomator.</string>
+    <string name="vault">Vault</string>
+    <string name="vault_locked_format">%1$s è bloccato. Sbloccalo in Cryptomator per vederne il contenuto.</string>
+    <string name="vault_read_only">Il contenuto del vault è in sola lettura</string>
+    <string name="vault_connected">Vault collegato</string>
+    <string name="vault_connect_failed">Impossibile accedere al vault selezionato</string>
+    <string name="export_vault_thumb_cache">Esporta cache miniature del vault</string>
+    <string name="import_vault_thumb_cache">Importa cache miniature del vault</string>
+    <string name="vault_thumb_cache_exported">Cache miniature del vault esportata</string>
+    <string name="vault_thumb_cache_imported">Cache miniature del vault importata</string>
+    <string name="vault_thumb_cache_failed">Operazione sulla cache miniature del vault non riuscita</string>
 </resources>
