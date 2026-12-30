@@ -112,6 +112,11 @@ class VaultManager(val context: Context) {
 
         var gridRefresher: (() -> Unit)? = null
 
+        // one tree walk at a time: concurrent probeDocument walks (commons runs them on a
+        // 7-thread pool) were a stampede that made the lazy provider answer with empty
+        // cursors; whoever waits is usually resolved by the walk that beat him
+        private val docIdWalkLock = Any()
+
         fun scheduleThumbRetry() {
             if (thumbRetryScheduled.compareAndSet(false, true)) {
                 mainHandler.postDelayed({
@@ -256,25 +261,29 @@ class VaultManager(val context: Context) {
         if (relative.isEmpty()) {
             return Probe.FOUND
         }
-        val segments = relative.split('/')
-        var currentPath = root.basePath
-        for ((index, segment) in segments.withIndex()) {
-            val children = listChildren(currentPath, null)
-            if (isAuthorityLocked(root.authority)) {
-                return Probe.UNKNOWN
+        synchronized(docIdWalkLock) {
+            // the walk that just finished may have filled the chain for us
+            documentIdForPath(path)?.let { return Probe.FOUND }
+            val segments = relative.split('/')
+            var currentPath = root.basePath
+            for ((index, segment) in segments.withIndex()) {
+                val children = listChildren(currentPath, null)
+                if (isAuthorityLocked(root.authority)) {
+                    return Probe.UNKNOWN
+                }
+                val child = children.firstOrNull { it.name == segment }
+                if (child == null) {
+                    // an EMPTY listing means nothing (cold/lazy/locked provider): only a
+                    // non-empty listing without the child proves it is gone
+                    return if (children.isEmpty()) Probe.UNKNOWN else Probe.MISSING
+                }
+                if (index == segments.lastIndex) {
+                    return Probe.FOUND
+                }
+                currentPath = child.path
             }
-            val child = children.firstOrNull { it.name == segment }
-            if (child == null) {
-                // an EMPTY listing means nothing (cold/lazy/locked provider): only a
-                // non-empty listing without the child proves it is gone
-                return if (children.isEmpty()) Probe.UNKNOWN else Probe.MISSING
-            }
-            if (index == segments.lastIndex) {
-                return Probe.FOUND
-            }
-            currentPath = child.path
+            return Probe.UNKNOWN
         }
-        return Probe.UNKNOWN
     }
 
     // Lists direct children of a vault folder, recording their opaque doc ids.

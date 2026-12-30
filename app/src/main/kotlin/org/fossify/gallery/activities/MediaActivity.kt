@@ -84,6 +84,8 @@ import org.fossify.gallery.extensions.movePathsInRecycleBin
 import org.fossify.gallery.extensions.openPath
 import org.fossify.gallery.extensions.openRecycleBin
 import org.fossify.gallery.extensions.resolveVaultPath
+import org.fossify.gallery.extensions.warmVaultThumbnails
+import org.fossify.gallery.helpers.VAULT_PATH_PREFIX
 import org.fossify.gallery.extensions.restoreRecycleBinPaths
 import org.fossify.gallery.extensions.showRecycleBinEmptyingDialog
 import org.fossify.gallery.extensions.showRestoreConfirmationDialog
@@ -749,17 +751,20 @@ class MediaActivity : SimpleActivity(), MediaOperationsListener {
 
                     // remove cached files that are no longer valid for whatever reason
                     val newPaths = newMedia.mapNotNull { it as? Medium }.map { it.path }
-                    oldMedia
-                        .mapNotNull { it as? Medium }
-                        .filter { !newPaths.contains(it.path) }
-                        .forEach {
-                            if (mPath == FAVORITES && getDoesFilePathExist(it.path)) {
-                                favoritesDB.deleteFavoritePath(it.path)
-                                mediaDB.updateFavorite(it.path, false)
-                            } else {
-                                mediaDB.deleteMediumPath(it.path)
+                    // a vault listing that came back empty proves nothing: never prune then
+                    if (!(isPathOnVault(mPath) && newMedia.isEmpty())) {
+                        oldMedia
+                            .mapNotNull { it as? Medium }
+                            .filter { !newPaths.contains(it.path) }
+                            .forEach {
+                                if (mPath == FAVORITES && getDoesFilePathExist(it.path)) {
+                                    favoritesDB.deleteFavoritePath(it.path)
+                                    mediaDB.updateFavorite(it.path, false)
+                                } else {
+                                    mediaDB.deleteMediumPath(it.path)
+                                }
                             }
-                        }
+                    }
                 } catch (e: Exception) {
                 }
             }
@@ -770,6 +775,13 @@ class MediaActivity : SimpleActivity(), MediaOperationsListener {
 
     private fun isDirEmpty(): Boolean {
         return if (mMedia.isEmpty() && config.filterMedia > 0) {
+            if (isPathOnVault(mPath)) {
+                // a vault album listing empty is never conclusive (locked vault, saturated
+                // lazy provider): keep the cached rows, just say nothing is shown right now
+                binding.mediaEmptyTextPlaceholder.setText(org.fossify.commons.R.string.no_items_found)
+                binding.mediaEmptyTextPlaceholder.beVisible()
+                return true
+            }
             if (mPath != FAVORITES && mPath != RECYCLE_BIN) {
                 deleteDirectoryIfEmpty()
                 deleteDBDirectory()
@@ -1054,10 +1066,25 @@ class MediaActivity : SimpleActivity(), MediaOperationsListener {
         )
     }
 
+    private fun warmVaultAlbumThumbnails(media: ArrayList<ThumbnailItem>) {
+        if (!mPath.startsWith(VAULT_PATH_PREFIX)) {
+            return
+        }
+        // policy (Matt, 30-12): entering a SMALL vault album pre-generates all its thumbnails
+        // in the background while reading; big albums stay lazy, the grid loads only the
+        // visible tiles (VaultThumbnailLoader). VAULT_WARMUP_MAX_ITEMS is the size threshold.
+        val paths = media.filterIsInstance<Medium>().map { it.path }
+        warmVaultThumbnails(this, paths, 512)
+    }
+
     private fun gotMedia(media: ArrayList<ThumbnailItem>, isFromCache: Boolean) {
         mIsGettingMedia = false
         checkLastMediaChanged()
         mMedia = media
+
+        if (!isFromCache) {
+            warmVaultAlbumThumbnails(media)
+        }
 
         runOnUiThread {
             binding.loadingIndicator.hide()

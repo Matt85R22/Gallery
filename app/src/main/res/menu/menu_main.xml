@@ -64,6 +64,14 @@
         android:title="@string/open_the_recycle_bin"
         app:showAsAction="never" />
     <item
+        android:id="@+id/export_vault_thumb_cache"
+        android:title="@string/export_vault_thumb_cache"
+        app:showAsAction="never" />
+    <item
+        android:id="@+id/import_vault_thumb_cache"
+        android:title="@string/import_vault_thumb_cache"
+        app:showAsAction="never" />
+    <item
         android:id="@+id/column_count"
         android:icon="@drawable/ic_column_count_vector"
         android:title="@string/column_count"

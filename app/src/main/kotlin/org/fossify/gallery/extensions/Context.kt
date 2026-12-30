@@ -762,6 +762,11 @@ fun Context.loadImageBase(
         ensureVaultGlideLoaderRegistered(applicationContext)
         path
     } else {
+        if (path.startsWith(VAULT_PATH_PREFIX)) {
+            // diagnostic: vault path requested without the thumbnail seam (viewer resolves to
+            // a content uri; if it lands in the file pipeline instead we get ENOENT tiles)
+            android.util.Log.d("VaultDbg", "RAW-PATH model path=$path", Throwable("call-site"))
+        }
         resolveVaultPath(path)
     }
     var builder = Glide.with(applicationContext)
@@ -769,6 +774,12 @@ fun Context.loadImageBase(
         .apply(options)
         .set(WebpDownsampler.USE_SYSTEM_DECODER, false) // CVE-2023-4863
         .transition(getOptionalCrossFadeTransition(crossFadeDuration))
+
+    if (loadModel === path && path.startsWith(VAULT_PATH_PREFIX)) {
+        // our vault_thumbs.db is the cache for tiles: do not let Glide duplicate every tile
+        // into its own many-small-files DiskLruCache
+        builder = builder.diskCacheStrategy(DiskCacheStrategy.NONE)
+    }
 
     builder = builder.listener(object : RequestListener<Drawable> {
         override fun onLoadFailed(

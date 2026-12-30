@@ -23,6 +23,8 @@ import org.fossify.commons.extensions.beVisible
 import org.fossify.commons.extensions.beVisibleIf
 import org.fossify.commons.extensions.checkWhatsNew
 import org.fossify.gallery.extensions.deleteFiles
+import org.fossify.gallery.extensions.exportVaultThumbDb
+import org.fossify.gallery.extensions.importVaultThumbDb
 import org.fossify.gallery.extensions.getDoesFilePathExist
 import org.fossify.commons.extensions.getFileCount
 import org.fossify.commons.extensions.getFilePublicUri
@@ -160,6 +162,8 @@ class MainActivity : SimpleActivity(), DirectoryOperationsListener {
         private const val PICK_MEDIA = 2
         private const val PICK_WALLPAPER = 3
         private const val LAST_MEDIA_CHECK_PERIOD = 3000L
+        private const val REQ_EXPORT_VAULT_THUMB_DB = 6401
+        private const val REQ_IMPORT_VAULT_THUMB_DB = 6402
     }
 
     private var mIsPickImageIntent = false
@@ -459,9 +463,39 @@ class MainActivity : SimpleActivity(), DirectoryOperationsListener {
             } else if (requestCode == PICK_WALLPAPER) {
                 setResult(RESULT_OK)
                 finish()
+            } else if (requestCode == REQ_EXPORT_VAULT_THUMB_DB && resultData?.data != null) {
+                exportVaultThumbDb(this, resultData.data!!) { ok ->
+                    toast(if (ok) R.string.vault_thumb_cache_exported else R.string.vault_thumb_cache_failed)
+                }
+            } else if (requestCode == REQ_IMPORT_VAULT_THUMB_DB && resultData?.data != null) {
+                importVaultThumbDb(this, resultData.data!!) { ok ->
+                    toast(if (ok) R.string.vault_thumb_cache_imported else R.string.vault_thumb_cache_failed)
+                    if (ok) {
+                        VaultManager.gridRefresher?.invoke()
+                        binding.directoriesGrid.adapter?.notifyDataSetChanged()
+                    }
+                }
             }
         }
         super.onActivityResult(requestCode, resultCode, resultData)
+    }
+
+    private fun launchVaultThumbDbExport() {
+        val stamp = java.text.SimpleDateFormat("yyyyMMdd-HHmm", java.util.Locale.US).format(java.util.Date())
+        val intent = Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = "application/octet-stream"
+            putExtra(Intent.EXTRA_TITLE, "vault_thumbs-$stamp.db")
+        }
+        startActivityForResult(intent, REQ_EXPORT_VAULT_THUMB_DB)
+    }
+
+    private fun launchVaultThumbDbImport() {
+        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+            addCategory(Intent.CATEGORY_OPENABLE)
+            type = "*/*"
+        }
+        startActivityForResult(intent, REQ_IMPORT_VAULT_THUMB_DB)
     }
 
     private fun refreshMenuItems() {
@@ -471,6 +505,8 @@ class MainActivity : SimpleActivity(), DirectoryOperationsListener {
                 findItem(R.id.set_as_default_folder).isVisible = !config.defaultFolder.isEmpty()
                 findItem(R.id.open_recycle_bin).isVisible =
                     config.useRecycleBin && !config.showRecycleBinAtFolders
+                findItem(R.id.export_vault_thumb_cache).isVisible = VaultManager(this@MainActivity).rootsNotEmpty()
+                findItem(R.id.import_vault_thumb_cache).isVisible = VaultManager(this@MainActivity).rootsNotEmpty()
                 findItem(R.id.more_apps_from_us).isVisible =
                     resources.getBoolean(org.fossify.commons.R.bool.is_google_play_build)
             }
@@ -523,6 +559,8 @@ class MainActivity : SimpleActivity(), DirectoryOperationsListener {
                 R.id.stop_showing_excluded -> tryToggleTemporarilyShowExcluded()
                 R.id.create_new_folder -> createNewFolder()
                 R.id.open_recycle_bin -> openRecycleBin()
+                R.id.export_vault_thumb_cache -> launchVaultThumbDbExport()
+                R.id.import_vault_thumb_cache -> launchVaultThumbDbImport()
                 R.id.column_count -> changeColumnCount()
                 R.id.set_as_default_folder -> setAsDefaultFolder()
                 R.id.more_apps_from_us -> launchMoreAppsFromUsIntent()
