@@ -161,7 +161,8 @@ class VaultManager(val context: Context) {
             if (!treeObservers.containsKey(root.authority)) {
                 val observer = object : ContentObserver(handler) {
                     override fun onChange(selfChange: Boolean) {
-                        vaultRevision.incrementAndGet()
+                        val rev = vaultRevision.incrementAndGet()
+                        android.util.Log.d("VaultDbg", "tree observer bump ${root.authority} rev=$rev")
                     }
                 }
                 try {
@@ -345,7 +346,9 @@ class VaultManager(val context: Context) {
         val latchRef = AtomicReference(CountDownLatch(1))
         val lazyObserver = object : ContentObserver(Handler(Looper.getMainLooper())) {
             override fun onChange(selfChange: Boolean) {
-                vaultRevision.incrementAndGet()
+                // NOT a vaultRevision bump: lazy per-folder notifications happen while we
+                // list, and feeding the full-scan trigger with them was a self-sustaining
+                // rescan storm. The latch below is this caller's own retry signal.
                 latchRef.get().countDown()
             }
         }
@@ -553,7 +556,8 @@ class VaultManager(val context: Context) {
         val handler = Handler(Looper.getMainLooper())
         val observer = object : ContentObserver(handler) {
             override fun onChange(selfChange: Boolean) {
-                vaultRevision.incrementAndGet()
+                // per-uri change notifications (lazy metadata): refresh via callback only,
+                // do not bump vaultRevision (see the lazy observer above)
                 onNeedRescan()
             }
         }

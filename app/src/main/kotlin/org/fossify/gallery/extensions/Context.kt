@@ -813,7 +813,12 @@ fun Context.loadImageBase(
             targetBitmap: Target<Drawable>,
             dataSource: DataSource,
             isFirstResource: Boolean,
-        ) = false
+        ): Boolean {
+            if (path.startsWith(VAULT_PATH_PREFIX)) {
+                android.util.Log.d("VaultDbg", "display OK dataSource=$dataSource first=$isFirstResource $path")
+            }
+            return false
+        }
     })
 
     builder.into(target)

@@ -1292,10 +1292,13 @@ class MainActivity : SimpleActivity(), DirectoryOperationsListener {
             android.util.Log.d("VaultDbg", "cache db probe FAILED: ${e.message}")
         }
         val vaultRevisionNow = VaultManager.vaultRevision.get()
-        val forceVaultFullScan = config.vaultLastFullScan == 0L ||
-            (lastHandledVaultRevision != -1 && lastHandledVaultRevision != vaultRevisionNow) ||
-            System.currentTimeMillis() - config.vaultLastFullScan > VAULT_FULL_SCAN_INTERVAL_MS
+        val revisionMoved = lastHandledVaultRevision != -1 && lastHandledVaultRevision != vaultRevisionNow
         lastHandledVaultRevision = vaultRevisionNow
+        // revision-triggered rescans get a 10 minute cooldown: notifications can cluster
+        // around a scan (unlock, bulk copies), one recheck is enough
+        val forceVaultFullScan = config.vaultLastFullScan == 0L ||
+            (revisionMoved && System.currentTimeMillis() - config.vaultLastFullScan > 10L * 60 * 1000) ||
+            System.currentTimeMillis() - config.vaultLastFullScan > VAULT_FULL_SCAN_INTERVAL_MS
         if (forceVaultFullScan) {
             config.vaultLastFullScan = System.currentTimeMillis()
         }
