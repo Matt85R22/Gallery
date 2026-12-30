@@ -144,11 +144,13 @@ private fun ensureVaultTile(appContext: Context, path: String, allowFetch: Boole
     }
     // after the db lookup, so a tap-generated preview always shows even when it breaks the rules
     if (isUndecodableAsTile(path)) {
+        Log.d("VaultDbg", "tile skip RAW/undecodable $path")
         return TileOutcome.Failed(fetchError = false)
     }
     if (!force) {
         val size = VaultManager(appContext).sizeForPath(path)
         if (size != null && size > VaultManager.MAX_AUTO_PREVIEW_BYTES) {
+            Log.d("VaultDbg", "tile skip BIG size=$size $path")
             return TileOutcome.Failed(fetchError = false)
         }
     }
