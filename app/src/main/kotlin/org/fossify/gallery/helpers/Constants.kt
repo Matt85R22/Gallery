@@ -215,7 +215,7 @@ const val VAULT_LAST_FULL_SCAN = "vault_last_full_scan"
 
 // fork identity shown in About > Version as "<VERSION_NAME> (<label>)" (per Matt, 30-12):
 // bump this with every functional slice, e.g. s15-fork-matt; gradle VERSION_NAME stays
-const val VAULT_BUILD_LABEL = "s15-fork-matt"
+const val VAULT_BUILD_LABEL = "s16b-fork-matt"
 
 // (30-12) the old 24h "re-list everything" interval is gone: vault contents do not drift,
 // the scan gate uses a cheap root check (VaultManager.vaultLayoutChangedSince) instead

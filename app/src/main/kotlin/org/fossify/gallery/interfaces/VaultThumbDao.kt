@@ -14,6 +14,9 @@ interface VaultThumbDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     fun insert(thumb: VaultThumb)
 
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    fun insertAll(thumbs: List<VaultThumb>)
+
     @Query("UPDATE vault_thumbs SET last_used = :now WHERE key = :key")
     fun touch(key: String, now: Long)
 
