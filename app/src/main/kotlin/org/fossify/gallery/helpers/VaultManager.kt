@@ -12,7 +12,9 @@ import android.os.Handler
 import android.os.Looper
 import android.provider.DocumentsContract
 import org.fossify.commons.extensions.isMediaFile
+import org.fossify.gallery.databases.VaultThumbsDatabase
 import org.fossify.gallery.extensions.config
+import org.fossify.gallery.models.VaultFolderStat
 import java.util.Collections
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CountDownLatch
@@ -197,6 +199,27 @@ class VaultManager(val context: Context) {
 
     // (media count, total media bytes) recorded by the last listing of this folder
     fun statsForFolder(folder: String): Pair<Int, Long>? = folderStats[folder]
+
+    // load persisted folder counts into the in-memory map (slice9): scans skip listing
+    // albums that already have stats, so launches do not re-query 500+ folders
+    fun loadPersistedFolderStats() {
+        try {
+            VaultThumbsDatabase.getInstance(context).vaultFolderStatDao().getAll().forEach {
+                folderStats.putIfAbsent(it.path, it.mediaCount to it.mediaBytes)
+            }
+        } catch (e: Exception) {
+        }
+    }
+
+    // drop persisted counts of one disconnected vault root, no stale totals can resurface
+    fun clearPersistedStatsUnder(basePath: String) {
+        try {
+            VaultThumbsDatabase.getInstance(context).vaultFolderStatDao().deleteUnderPath(basePath, "$basePath/%")
+        } catch (e: Exception) {
+        }
+        folderStats.keys.filter { it == basePath || it.startsWith("$basePath/") }.forEach { folderStats.remove(it) }
+        pathSizes.keys.filter { it.startsWith("$basePath/") }.forEach { pathSizes.remove(it) }
+    }
 
     // The Uri Glide/the viewer must load: content URIs scoped through the granted tree.
     fun uriForPath(path: String): Uri? {
@@ -422,6 +445,15 @@ class VaultManager(val context: Context) {
                     }
                 }
                 folderStats[parentPath] = mediaCount to mediaBytes
+                // persist the count (slice9): a zero during a scan may be a lazy fake-empty,
+                // so those are kept in memory only and re-listed next scan
+                if (mediaCount > 0 || !scanActive.get()) {
+                    try {
+                        VaultThumbsDatabase.getInstance(context).vaultFolderStatDao()
+                            .insert(VaultFolderStat(parentPath, mediaCount, mediaBytes))
+                    } catch (e: Exception) {
+                    }
+                }
                 entries
             }
         } catch (e: Exception) {

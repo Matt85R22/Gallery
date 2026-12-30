@@ -137,6 +137,7 @@ class ManageVaultActivity : SimpleActivity(), RefreshRecyclerViewListener {
                 mediaDB.deleteMediaUnderPath("${root.basePath}/%")
                 directoryDB.deleteDirPath(root.basePath)
                 directoryDB.deleteDirsUnderPath("${root.basePath}/%")
+                VaultManager(this).clearPersistedStatsUnder(root.basePath)
             }
         }
         VaultManager.clearCache()

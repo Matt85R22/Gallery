@@ -128,6 +128,7 @@ import org.fossify.gallery.helpers.GROUP_BY_LAST_MODIFIED_DAILY
 import org.fossify.gallery.helpers.GROUP_BY_LAST_MODIFIED_MONTHLY
 import org.fossify.gallery.helpers.GROUP_DESCENDING
 import org.fossify.gallery.helpers.LOCATION_INTERNAL
+import org.fossify.gallery.helpers.VAULT_FULL_SCAN_INTERVAL_MS
 import org.fossify.gallery.helpers.VAULT_PATH_PREFIX
 import org.fossify.gallery.helpers.MAX_COLUMN_COUNT
 import org.fossify.gallery.helpers.MONTH_MILLISECONDS
@@ -179,6 +180,10 @@ class MainActivity : SimpleActivity(), DirectoryOperationsListener {
     private var mIsGettingDirs = false
     private var mLoadedInitialPhotos = false
     private var mShouldStopFetching = false
+
+    // vaultRevision at the last folder scan; a bump since then (tree observer: vault got
+    // unlocked or contents changed) forces the next scan to re-list vault albums
+    private var lastHandledVaultRevision = -1
     private var mWasDefaultFolderChecked = false
     private var mWasMediaManagementPromptShown = false
     private var mLatestMediaId = 0L
@@ -1272,6 +1277,20 @@ class MainActivity : SimpleActivity(), DirectoryOperationsListener {
             getProperDateTaken = true,
             dateTakens = dateTakens
         )
+
+        // slice9: folder counts are persisted (folder_stats in vault_thumbs.db), so a normal
+        // scan does not re-list vault albums at all. A full re-list happens once a day, on
+        // the very first run, or when a provider pushed a change since the last scan.
+        VaultManager(this).loadPersistedFolderStats()
+        val vaultRevisionNow = VaultManager.vaultRevision.get()
+        val forceVaultFullScan = config.vaultLastFullScan == 0L ||
+            (lastHandledVaultRevision != -1 && lastHandledVaultRevision != vaultRevisionNow) ||
+            System.currentTimeMillis() - config.vaultLastFullScan > VAULT_FULL_SCAN_INTERVAL_MS
+        lastHandledVaultRevision = vaultRevisionNow
+        if (forceVaultFullScan) {
+            config.vaultLastFullScan = System.currentTimeMillis()
+        }
+
         try {
             for (directory in dirs) {
                 if (mShouldStopFetching || isDestroyed || isFinishing) {
@@ -1290,6 +1309,14 @@ class MainActivity : SimpleActivity(), DirectoryOperationsListener {
                             || sorting and SORT_BY_DATE_MODIFIED != 0
                             || grouping and GROUP_BY_LAST_MODIFIED_DAILY != 0
                             || grouping and GROUP_BY_LAST_MODIFIED_MONTHLY != 0
+
+                // slice9: already counted (persisted stats or listed earlier this process) ->
+                // the stored directory row keeps cover, count and size, no provider query
+                if (directory.path.startsWith(VAULT_PATH_PREFIX) && !forceVaultFullScan &&
+                    VaultManager(this).statsForFolder(directory.path) != null
+                ) {
+                    continue
+                }
 
                 val curMedia = mLastMediaFetcher!!.getFilesFrom(
                     curPath = directory.path,

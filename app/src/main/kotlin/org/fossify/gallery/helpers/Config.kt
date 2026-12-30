@@ -182,6 +182,11 @@ class Config(context: Context) : BaseConfig(context) {
         vaultRoots = ArrayList(vaultRoots.filter { it.treeUri != treeUri })
     }
 
+    // last full (no-skip) vault folder scan, see MainActivity.updateDirectories slice9 gate
+    var vaultLastFullScan: Long
+        get() = prefs.getLong(VAULT_LAST_FULL_SCAN, 0)
+        set(vaultLastFullScan) = prefs.edit().putLong(VAULT_LAST_FULL_SCAN, vaultLastFullScan).apply()
+
     var autoplayVideos: Boolean
         get() = prefs.getBoolean(AUTOPLAY_VIDEOS, false)
         set(autoplayVideos) = prefs.edit().putBoolean(AUTOPLAY_VIDEOS, autoplayVideos).apply()

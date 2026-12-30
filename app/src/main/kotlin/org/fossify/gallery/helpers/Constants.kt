@@ -211,6 +211,10 @@ const val LOCATION_VAULT = 4
 // never a real filesystem path, always resolved to content URIs at the edges
 const val VAULT_PATH_PREFIX = "/vault"
 const val VAULT_ROOTS = "vault_roots"
+const val VAULT_LAST_FULL_SCAN = "vault_last_full_scan"
+
+// how stale persisted vault folder counts may get before a scan re-lists everything
+const val VAULT_FULL_SCAN_INTERVAL_MS = 24L * 60 * 60 * 1000
 
 const val GROUP_BY_NONE = 1
 const val GROUP_BY_LAST_MODIFIED_DAILY = 2
