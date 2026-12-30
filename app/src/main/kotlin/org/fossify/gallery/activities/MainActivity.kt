@@ -24,6 +24,7 @@ import org.fossify.commons.extensions.beVisibleIf
 import org.fossify.commons.extensions.checkWhatsNew
 import org.fossify.gallery.extensions.deleteFiles
 import org.fossify.gallery.extensions.exportVaultThumbDb
+import org.fossify.gallery.extensions.getPathLocation
 import org.fossify.gallery.extensions.importVaultThumbDb
 import org.fossify.gallery.extensions.getDoesFilePathExist
 import org.fossify.commons.extensions.getFileCount
@@ -127,6 +128,7 @@ import org.fossify.gallery.helpers.GROUP_BY_LAST_MODIFIED_DAILY
 import org.fossify.gallery.helpers.GROUP_BY_LAST_MODIFIED_MONTHLY
 import org.fossify.gallery.helpers.GROUP_DESCENDING
 import org.fossify.gallery.helpers.LOCATION_INTERNAL
+import org.fossify.gallery.helpers.VAULT_PATH_PREFIX
 import org.fossify.gallery.helpers.MAX_COLUMN_COUNT
 import org.fossify.gallery.helpers.MONTH_MILLISECONDS
 import org.fossify.gallery.helpers.MediaFetcher
@@ -678,9 +680,11 @@ class MainActivity : SimpleActivity(), DirectoryOperationsListener {
     }
 
     // The vault docId map (opaque SAF ids) dies with the process while screens render from
-    // the DB cache: without it every vault path is unresolvable (black thumbnails, share
-    // dead). Rebuild it once per app launch with a bounded tree walk, which also refreshes
-    // the vault rows in the DB (new/removed files since the last run).
+    // the DB cache: rebuild visibility at launch without paying for a deep scan. Listing the
+    // folder tree is one cheap query per folder and makes every album NAME available right
+    // away (placeholder rows); covers come from the cover-only media scan and tile loader,
+    // full album contents only when an album is opened. Doc ids of the listed folders land
+    // in the map as a side effect; anything missed is repaired by the single-flight walks.
     private fun hydrateVaultOnce() {
         if (config.vaultRoots.isEmpty() || !VaultManager.shouldHydrateThisProcess()) {
             return
@@ -689,12 +693,20 @@ class MainActivity : SimpleActivity(), DirectoryOperationsListener {
         ensureBackgroundThread {
             val vaultManager = VaultManager(applicationContext)
             VaultManager.beginScan()
-            try {
-                vaultManager.discoverFolders().forEach { folder ->
-                    vaultManager.listChildren(folder, null)
-                }
+            val folders = try {
+                vaultManager.discoverFolders()
             } finally {
                 VaultManager.endScan()
+            }
+            try {
+                val known = (directoryDB.getAll() as ArrayList<Directory>).map { it.path }.toHashSet()
+                val placeholders = folders.filter { !known.contains(it) }.map {
+                    Directory(null, it, "", it.getFilenameFromPath(), 0, 0, 0, 0, getPathLocation(it), 0, "")
+                }
+                if (placeholders.isNotEmpty()) {
+                    directoryDB.insertAll(placeholders)
+                }
+            } catch (e: Exception) {
             }
             runOnUiThread {
                 if (!isFinishing && !isDestroyed) {
@@ -1290,7 +1302,8 @@ class MainActivity : SimpleActivity(), DirectoryOperationsListener {
                     getVideoDurations = false,
                     lastModifieds = lastModifieds,
                     dateTakens = dateTakens,
-                    android11Files = android11Files
+                    android11Files = android11Files,
+                    coverOnlyVault = true
                 )
 
                 val newDir = if (curMedia.isEmpty()) {
@@ -1339,7 +1352,9 @@ class MainActivity : SimpleActivity(), DirectoryOperationsListener {
                     }.start()
                 }
 
-                if (!directory.isRecycleBin()) {
+                if (!directory.isRecycleBin() && !directory.path.startsWith(VAULT_PATH_PREFIX)) {
+                    // vault albums are cover-only in this scan: pruning against curMedia would
+                    // wipe the full rows fetched when the album was opened
                     getCachedMedia(directory.path, getVideosOnly, getImagesOnly) {
                         val mediaToDelete = ArrayList<Medium>()
                         it.forEach {
@@ -1414,7 +1429,8 @@ class MainActivity : SimpleActivity(), DirectoryOperationsListener {
                 getVideoDurations = false,
                 lastModifieds = lastModifieds,
                 dateTakens = dateTakens,
-                android11Files = android11Files
+                android11Files = android11Files,
+                coverOnlyVault = true
             )
 
             if (newMedia.isEmpty()) {

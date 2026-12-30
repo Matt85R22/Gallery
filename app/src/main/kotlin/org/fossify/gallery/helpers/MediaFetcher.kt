@@ -32,7 +32,8 @@ class MediaFetcher(val context: Context) {
     fun getFilesFrom(
         curPath: String, isPickImage: Boolean, isPickVideo: Boolean, getProperDateTaken: Boolean, getProperLastModified: Boolean,
         getProperFileSize: Boolean, favoritePaths: ArrayList<String>, getVideoDurations: Boolean,
-        lastModifieds: HashMap<String, Long>, dateTakens: HashMap<String, Long>, android11Files: HashMap<String, ArrayList<Medium>>?
+        lastModifieds: HashMap<String, Long>, dateTakens: HashMap<String, Long>, android11Files: HashMap<String, ArrayList<Medium>>?,
+        coverOnlyVault: Boolean = false
     ): ArrayList<Medium> {
         val filterMedia = context.config.filterMedia
         if (filterMedia == 0) {
@@ -41,7 +42,7 @@ class MediaFetcher(val context: Context) {
 
         val curMedia = ArrayList<Medium>()
         if (context.isPathOnVault(curPath)) {
-            val newMedia = getMediaOnVault(curPath, isPickImage, isPickVideo, filterMedia, favoritePaths, getVideoDurations)
+            val newMedia = getMediaOnVault(curPath, isPickImage, isPickVideo, filterMedia, favoritePaths, getVideoDurations, coverOnlyVault)
             curMedia.addAll(newMedia)
         } else if (context.isPathOnOTG(curPath)) {
             if (context.hasOTGConnected()) {
@@ -619,15 +620,19 @@ class MediaFetcher(val context: Context) {
         return media
     }
 
-    private fun getMediaOnVault(
+    fun getMediaOnVault(
         folder: String, isPickImage: Boolean, isPickVideo: Boolean, filterMedia: Int, favoritePaths: ArrayList<String>,
-        getVideoDurations: Boolean
+        getVideoDurations: Boolean, coverOnly: Boolean = false
     ): ArrayList<Medium> {
         val media = ArrayList<Medium>()
         val vaultManager = VaultManager(context)
         val entries = vaultManager.listChildren(folder, null)
         val showHidden = context.config.shouldShowHidden
 
+        // filter first, build later: in cover-only mode (folder-grid scan) we keep only the
+        // newest media item, so a 700-file album costs one listing and one row; the full
+        // contents are fetched by GetMediaAsynctask the moment the album is opened
+        val candidates = ArrayList<VaultEntry>()
         for (entry in entries) {
             if (shouldStop) {
                 break
@@ -669,11 +674,31 @@ class MediaFetcher(val context: Context) {
                 continue
             }
 
+            candidates.add(entry)
+        }
+
+        val chosen = if (coverOnly) {
+            // cover rules (per Matt): skip videos, skip RAW, skip originals over 10MB;
+            // if nothing qualifies the album simply keeps its black cover
+            candidates
+                .filter {
+                    !it.name.isVideoFast() && !it.name.isRawFast() &&
+                        it.size <= VaultManager.MAX_AUTO_PREVIEW_BYTES
+                }
+                .maxByOrNull { it.lastModified }
+                ?.let { listOf(it) } ?: emptyList()
+        } else {
+            candidates
+        }
+
+        for (entry in chosen) {
+            val filename = entry.name
+            val isVideo = !filename.isImageFast() && filename.isVideoFast()
             val type = when {
                 isVideo -> TYPE_VIDEOS
-                isGif -> TYPE_GIFS
-                isRaw -> TYPE_RAWS
-                isSvg -> TYPE_SVGS
+                filename.isGif() -> TYPE_GIFS
+                filename.isRawFast() -> TYPE_RAWS
+                filename.isSvg() -> TYPE_SVGS
                 else -> TYPE_IMAGES
             }
 

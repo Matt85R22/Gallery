@@ -5,6 +5,8 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.util.Log
 import com.bumptech.glide.Glide
 import com.bumptech.glide.Priority
@@ -16,6 +18,8 @@ import com.bumptech.glide.load.model.ModelLoaderFactory
 import com.bumptech.glide.load.model.MultiModelLoaderFactory
 import com.bumptech.glide.signature.ObjectKey
 import com.radzivon.bartoshyk.avif.coder.Coder
+import org.fossify.commons.extensions.isRawFast
+import org.fossify.commons.extensions.isVideoFast
 import org.fossify.gallery.databases.VaultThumbsDatabase
 import org.fossify.gallery.interfaces.VaultThumbDao
 import org.fossify.gallery.helpers.VAULT_PATH_PREFIX
@@ -37,6 +41,12 @@ import java.util.concurrent.atomic.AtomicInteger
 // them with the system decoder (fails on those same heic) and serializes generation behind
 // its metadata lock, so requests hang in "being made" and starve full-size reads.
 //
+// Auto-preview rules (per Matt, for both folder covers and in-album tiles): videos are
+// never downloaded just for a tile, RAW files cannot be decoded anyway, and originals over
+// VaultManager.MAX_AUTO_PREVIEW_BYTES keep the black placeholder. Opening the detail is an
+// explicit request: the viewer streams the original as always, and generateVaultTileNow()
+// fills the tile so the grid shows it from then on.
+//
 // Opt-in is encoded in the model itself: fake paths (/vault/...) are intercepted here, while
 // everything else (including the viewer, which pre-resolves to content uris and gets full
 // resolution from the standard pipeline) keeps Glide untouched.
@@ -49,12 +59,18 @@ private const val MAX_TILE_BYTES = 300L * 1024 * 1024
 private const val EVICT_CHECK_EVERY = 64
 private const val WARMUP_ITEM_PAUSE_MS = 150L
 
+// one tile per path (no size bucket): folder covers, album grids and the tap-generated
+// preview all share a single blob; Glide scales it to the view. 512px covers a 3-4 column
+// grid on a phone; the detail viewer never uses this (it streams the original).
+private const val VAULT_TILE_PX = 512
+
 private val vaultGlideRegistered = AtomicBoolean(false)
 
-// max original downloads (and warm-up generations) in flight. 4, not 12: every tile is a
-// full original download now, and saturating the cloud link starves the provider listings
-// the scans depend on (they answer empty under pressure and albums looked deleted)
-private val vaultTileSemaphore = java.util.concurrent.Semaphore(4)
+// max original downloads (and warm-up generations) in flight. 12 per Matt: with the fake-
+// empty listings now non-destructive (single-flight walks, no delete-on-empty), saturating
+// the cloud link only costs a tile retry, not lost albums. Raise scanActive guard if the
+// first cold pass starts showing retry churn again.
+private val vaultTileSemaphore = java.util.concurrent.Semaphore(12)
 private val insertsSinceEvict = AtomicInteger(0)
 
 // bump makes the running warm-up pass bail out as soon as it notices (folder changed)
@@ -76,14 +92,15 @@ fun ensureVaultGlideLoaderRegistered(context: Context) {
     }
 }
 
-// tile sizes vary per scroll/layout; bucket so the same tile does not decode once per pixel
-private fun tileKey(path: String, sizePx: Int): String {
-    val bucket = ((sizePx + 127) / 128) * 128
-    return "v2:$path:$bucket"
-}
+private fun tileKey(path: String): String = "v3:$path"
 
 private fun resolveVaultUri(appContext: Context, path: String): Uri? =
     VaultManager(appContext).uriForPath(path)
+
+// videos and RAW never become tiles at all: playback streams videos explicitly, and RAW
+// cannot be decoded by BitmapFactory. Heavy originals keep the black placeholder until the
+// detail is opened — a tap forces past the size rule only (force=true).
+private fun isUndecodableAsTile(path: String): Boolean = path.isVideoFast() || path.isRawFast()
 
 private fun compressWebp(bitmap: Bitmap): ByteArray {
     val out = ByteArrayOutputStream()
@@ -112,9 +129,9 @@ sealed class TileOutcome {
 }
 
 // one tile: db lookup, else download + downscaled decode + store. Caller holds no permits.
-private fun ensureVaultTile(appContext: Context, path: String, sizePx: Int, allowFetch: Boolean): TileOutcome {
+private fun ensureVaultTile(appContext: Context, path: String, allowFetch: Boolean, force: Boolean = false): TileOutcome {
     val dao = VaultThumbsDatabase.getInstance(appContext).vaultThumbDao()
-    val key = tileKey(path, sizePx)
+    val key = tileKey(path)
     try {
         dao.getByKey(key)?.let { cached ->
             BitmapFactory.decodeByteArray(cached.blob, 0, cached.blob.size)?.let { bitmap ->
@@ -124,6 +141,16 @@ private fun ensureVaultTile(appContext: Context, path: String, sizePx: Int, allo
         }
     } catch (e: Exception) {
         Log.d("VaultDbg", "tile db read failed $path: ${e.message}")
+    }
+    // after the db lookup, so a tap-generated preview always shows even when it breaks the rules
+    if (isUndecodableAsTile(path)) {
+        return TileOutcome.Failed(fetchError = false)
+    }
+    if (!force) {
+        val size = VaultManager(appContext).sizeForPath(path)
+        if (size != null && size > VaultManager.MAX_AUTO_PREVIEW_BYTES) {
+            return TileOutcome.Failed(fetchError = false)
+        }
     }
     if (!allowFetch) {
         return TileOutcome.Failed(fetchError = true)
@@ -146,13 +173,12 @@ private fun ensureVaultTile(appContext: Context, path: String, sizePx: Int, allo
         if (bytes == null || bytes.size < 12) {
             return TileOutcome.Failed(fetchError = true)
         }
-        val bucket = ((sizePx + 127) / 128) * 128
         val coder = Coder()
         val bitmap = try {
             if (coder.isHeif(bytes) || coder.isAvif(bytes)) {
-                coder.decodeSampled(bytes, bucket, bucket)
+                coder.decodeSampled(bytes, VAULT_TILE_PX, VAULT_TILE_PX)
             } else {
-                decodeSampledBytes(bytes, bucket)
+                decodeSampledBytes(bytes, VAULT_TILE_PX)
             }
         } catch (e: Exception) {
             Log.d("VaultDbg", "tile decode FAILED $path: ${e.message}")
@@ -169,7 +195,7 @@ private fun ensureVaultTile(appContext: Context, path: String, sizePx: Int, allo
         } catch (e: Exception) {
             Log.d("VaultDbg", "tile db write failed $path: ${e.message}")
         }
-        Log.d("VaultDbg", "tile generated ${bucket}px ${blob.size / 1024}KB ${bytes.size / 1024}KB src $path")
+        Log.d("VaultDbg", "tile generated ${blob.size / 1024}KB ${bytes.size / 1024}KB src $path")
         return TileOutcome.Ready(bitmap)
     } catch (e: InterruptedException) {
         return TileOutcome.Failed(fetchError = true)
@@ -189,9 +215,28 @@ private fun evictOldest(dao: VaultThumbDao) {
     }
 }
 
+// The user opened the detail of a skipped (video/heavy) item: explicit request, generate
+// the grid tile now so the album shows it from then on. Best effort, off the main thread.
+fun generateVaultTileNow(context: Context, path: String) {
+    if (!path.startsWith(VAULT_PATH_PREFIX)) {
+        return
+    }
+    val appContext = context.applicationContext
+    ensureVaultGlideLoaderRegistered(appContext)
+    Thread {
+        ensureVaultTile(appContext, path, allowFetch = true, force = true)
+        Handler(Looper.getMainLooper()).post {
+            VaultManager.scheduleThumbRetry()
+        }
+    }.apply {
+        name = "vault-tile-now"
+        priority = Thread.NORM_PRIORITY
+    }.start()
+}
+
 // Background pass while reading a SMALL vault album: fill the tile cache ahead of scrolling.
 // Min priority, paced, gives up the moment another folder becomes current (generation).
-fun warmVaultThumbnails(context: Context, paths: List<String>, sizePx: Int) {
+fun warmVaultThumbnails(context: Context, paths: List<String>) {
     if (paths.isEmpty() || paths.size > VAULT_WARMUP_MAX_ITEMS) {
         return
     }
@@ -205,7 +250,7 @@ fun warmVaultThumbnails(context: Context, paths: List<String>, sizePx: Int) {
                 Log.d("VaultDbg", "warmup aborted after $warmed/${paths.size} items")
                 return@Thread
             }
-            val outcome = ensureVaultTile(appContext, path, sizePx, allowFetch = true)
+            val outcome = ensureVaultTile(appContext, path, allowFetch = true)
             if (outcome is TileOutcome.Ready) {
                 warmed++
             }
@@ -243,25 +288,23 @@ private class VaultTileLoader(val appContext: Context) : ModelLoader<String, Bit
         height: Int,
         options: Options
     ): ModelLoader.LoadData<Bitmap> {
-        val bucket = ((maxOf(width, height).coerceIn(64, 1024) + 127) / 128) * 128
         return ModelLoader.LoadData(
-            ObjectKey(tileKey(model, bucket)),
-            VaultTileFetcher(appContext, model, bucket)
+            ObjectKey(tileKey(model)),
+            VaultTileFetcher(appContext, model)
         )
     }
 }
 
 private class VaultTileFetcher(
     val appContext: Context,
-    val path: String,
-    val tilePx: Int
+    val path: String
 ) : DataFetcher<Bitmap> {
 
     @Volatile
     private var cancelled = false
 
     override fun loadData(priority: Priority, callback: DataFetcher.DataCallback<in Bitmap>) {
-        when (val outcome = ensureVaultTile(appContext, path, tilePx, allowFetch = true)) {
+        when (val outcome = ensureVaultTile(appContext, path, allowFetch = true)) {
             is TileOutcome.Ready -> callback.onDataReady(outcome.bitmap)
             is TileOutcome.Failed -> {
                 callback.onLoadFailed(IllegalStateException("vault tile failed $path"))

@@ -1072,9 +1072,10 @@ class MediaActivity : SimpleActivity(), MediaOperationsListener {
         }
         // policy (Matt, 30-12): entering a SMALL vault album pre-generates all its thumbnails
         // in the background while reading; big albums stay lazy, the grid loads only the
-        // visible tiles (VaultThumbnailLoader). VAULT_WARMUP_MAX_ITEMS is the size threshold.
+        // visible tiles. Videos/heavy files are skipped by the tile rules. VAULT_WARMUP_MAX_ITEMS
+        // is the size threshold.
         val paths = media.filterIsInstance<Medium>().map { it.path }
-        warmVaultThumbnails(this, paths, 512)
+        warmVaultThumbnails(this, paths)
     }
 
     private fun gotMedia(media: ArrayList<ThumbnailItem>, isFromCache: Boolean) {

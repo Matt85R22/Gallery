@@ -49,6 +49,10 @@ class VaultManager(val context: Context) {
         // the set of vault roots changes.
         private val docIdMap: MutableMap<String, String> = ConcurrentHashMap()
 
+        // file sizes collected by every listing (queryChildrenOnce): the tile loader uses them
+        // to skip auto-downloading originals bigger than the cap, without extra provider calls
+        private val pathSizes: MutableMap<String, Long> = ConcurrentHashMap()
+
         // set while a scan is running; listChildren() records folders whose cursor came back
         // empty (legit with lazy providers) so a retry/rescan policy can act on it
         private val scanActive = AtomicBoolean(false)
@@ -74,8 +78,13 @@ class VaultManager(val context: Context) {
         const val LAZY_NOTIFY_WAIT_MS = 1500L
         const val THUMB_RETRY_DELAY_MS = 6000L
 
+        // originals bigger than this never fetch an automatic grid/cover preview (per Matt):
+        // they keep the black placeholder until the detail is opened, which generates it
+        const val MAX_AUTO_PREVIEW_BYTES = 10L * 1024 * 1024
+
         fun clearCache() {
             docIdMap.clear()
+            pathSizes.clear()
             observedUris.values.forEach {
                 try {
                     // unregister needs the resolver, done opportunistically; observers die with the process
@@ -175,6 +184,9 @@ class VaultManager(val context: Context) {
         val root = rootForPath(path) ?: return null
         return if (path == root.basePath) root.treeDocumentId else null
     }
+
+    // size recorded by the last listing of the parent folder, null if never listed
+    fun sizeForPath(path: String): Long? = pathSizes[path]
 
     // The Uri Glide/the viewer must load: content URIs scoped through the granted tree.
     fun uriForPath(path: String): Uri? {
@@ -376,13 +388,17 @@ class VaultManager(val context: Context) {
                     val mimeType = cursor.getString(mimeIdx) ?: ""
                     val childPath = "$parentPath/$name"
                     docIdMap[childPath] = childId
+                    val childSize = if (sizeIdx >= 0 && !cursor.isNull(sizeIdx)) cursor.getLong(sizeIdx) else 0L
+                    if (!DocumentsContract.Document.MIME_TYPE_DIR.equals(mimeType)) {
+                        pathSizes[childPath] = childSize
+                    }
                     entries.add(
                         VaultEntry(
                             documentId = childId,
                             path = childPath,
                             name = name,
                             isDirectory = DocumentsContract.Document.MIME_TYPE_DIR == mimeType,
-                            size = if (sizeIdx >= 0 && !cursor.isNull(sizeIdx)) cursor.getLong(sizeIdx) else 0L,
+                            size = childSize,
                             lastModified = if (modIdx >= 0 && !cursor.isNull(modIdx)) cursor.getLong(modIdx) else 0L,
                         )
                     )

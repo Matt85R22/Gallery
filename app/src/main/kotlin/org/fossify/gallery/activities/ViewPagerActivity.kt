@@ -111,6 +111,7 @@ import org.fossify.gallery.extensions.getShortcutImage
 import org.fossify.gallery.extensions.handleMediaManagementPrompt
 import org.fossify.gallery.extensions.hideSystemUI
 import org.fossify.gallery.extensions.isDownloadsFolder
+import org.fossify.gallery.extensions.generateVaultTileNow
 import org.fossify.gallery.extensions.isPathOnVault
 import org.fossify.gallery.extensions.launchResizeImageDialog
 import org.fossify.gallery.extensions.launchSettings
@@ -1551,6 +1552,12 @@ class ViewPagerActivity : BaseViewerActivity(), ViewPager.OnPageChangeListener, 
             updateActionbarTitle()
             refreshMenuItems()
             scheduleSwipe()
+            // viewing an item is an explicit request: generate its grid preview even when
+            // the auto rules skipped it (heavy original); no-op for videos and cache hits
+            val path = getCurrentPath()
+            if (isPathOnVault(path)) {
+                generateVaultTileNow(this, path)
+            }
         }
     }
 
