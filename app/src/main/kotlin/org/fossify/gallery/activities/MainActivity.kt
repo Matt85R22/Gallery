@@ -534,8 +534,10 @@ class MainActivity : SimpleActivity(), DirectoryOperationsListener {
                 findItem(R.id.set_as_default_folder).isVisible = !config.defaultFolder.isEmpty()
                 findItem(R.id.open_recycle_bin).isVisible =
                     config.useRecycleBin && !config.showRecycleBinAtFolders
+                // import must work even with no root configured yet (import-then-add-vault is
+                // the restore path after a wipe); export needs a live cache, so it keeps the gate
                 findItem(R.id.export_vault_thumb_cache).isVisible = VaultManager(this@MainActivity).rootsNotEmpty()
-                findItem(R.id.import_vault_thumb_cache).isVisible = VaultManager(this@MainActivity).rootsNotEmpty()
+                findItem(R.id.import_vault_thumb_cache).isVisible = true
                 findItem(R.id.more_apps_from_us).isVisible =
                     resources.getBoolean(org.fossify.commons.R.bool.is_google_play_build)
             }

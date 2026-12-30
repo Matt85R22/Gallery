@@ -458,6 +458,9 @@ class VaultManager(val context: Context) {
 
     // Rebuilds the docId chain for a path level by level from the tree root.
     private fun walkFromRoot(root: VaultRoot, path: String): Probe {
+        if (isAuthorityLocked(root.authority)) {
+            return Probe.UNKNOWN   // locked vault: the chain cannot be walked, do not even start
+        }
         android.util.Log.d("VaultDbg", "walkFromRoot START for '$path'")
         val relative = path.removePrefix(root.basePath).trim('/')
         if (relative.isEmpty()) {

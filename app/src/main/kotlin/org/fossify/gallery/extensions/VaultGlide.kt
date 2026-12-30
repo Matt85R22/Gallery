@@ -132,6 +132,9 @@ sealed class TileOutcome {
 
 // one tile: db lookup, else download + downscaled decode + store. Caller holds no permits.
 private fun ensureVaultTile(appContext: Context, path: String, allowFetch: Boolean, force: Boolean = false): TileOutcome {
+    if (VaultManager(appContext).anyVaultLocked()) {
+        return TileOutcome.Failed(fetchError = true)   // locked provider: no point trying, nor spamming Glide
+    }
     val dao = VaultThumbsDatabase.getInstance(appContext).vaultThumbDao()
     val key = tileKey(path)
     try {
