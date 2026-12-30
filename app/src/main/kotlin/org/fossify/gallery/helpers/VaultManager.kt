@@ -11,6 +11,7 @@ import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.provider.DocumentsContract
+import org.fossify.commons.extensions.isMediaFile
 import org.fossify.gallery.extensions.config
 import java.util.Collections
 import java.util.concurrent.ConcurrentHashMap
@@ -53,6 +54,11 @@ class VaultManager(val context: Context) {
         // to skip auto-downloading originals bigger than the cap, without extra provider calls
         private val pathSizes: MutableMap<String, Long> = ConcurrentHashMap()
 
+        // per-folder media count and total bytes, computed from listing METADATA only (no
+        // downloads): cover-only scans store one row per album, so the grid count/size cannot
+        // come from the stored rows anymore and reads them here instead
+        private val folderStats: MutableMap<String, Pair<Int, Long>> = ConcurrentHashMap()
+
         // set while a scan is running; listChildren() records folders whose cursor came back
         // empty (legit with lazy providers) so a retry/rescan policy can act on it
         private val scanActive = AtomicBoolean(false)
@@ -85,6 +91,7 @@ class VaultManager(val context: Context) {
         fun clearCache() {
             docIdMap.clear()
             pathSizes.clear()
+            folderStats.clear()
             observedUris.values.forEach {
                 try {
                     // unregister needs the resolver, done opportunistically; observers die with the process
@@ -187,6 +194,9 @@ class VaultManager(val context: Context) {
 
     // size recorded by the last listing of the parent folder, null if never listed
     fun sizeForPath(path: String): Long? = pathSizes[path]
+
+    // (media count, total media bytes) recorded by the last listing of this folder
+    fun statsForFolder(folder: String): Pair<Int, Long>? = folderStats[folder]
 
     // The Uri Glide/the viewer must load: content URIs scoped through the granted tree.
     fun uriForPath(path: String): Uri? {
@@ -403,6 +413,15 @@ class VaultManager(val context: Context) {
                         )
                     )
                 }
+                var mediaCount = 0
+                var mediaBytes = 0L
+                for (entry in entries) {
+                    if (!entry.isDirectory && entry.size > 0L && entry.name.isMediaFile()) {
+                        mediaCount++
+                        mediaBytes += entry.size
+                    }
+                }
+                folderStats[parentPath] = mediaCount to mediaBytes
                 entries
             }
         } catch (e: Exception) {

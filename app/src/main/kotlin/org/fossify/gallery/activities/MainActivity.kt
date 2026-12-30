@@ -1306,8 +1306,10 @@ class MainActivity : SimpleActivity(), DirectoryOperationsListener {
                     coverOnlyVault = true
                 )
 
-                val newDir = if (curMedia.isEmpty()) {
-                    if (directory.path != tempFolderPath) {
+                val newDirRaw = if (curMedia.isEmpty()) {
+                    if (directory.path != tempFolderPath && !directory.path.startsWith(VAULT_PATH_PREFIX)) {
+                        // an "empty" vault folder here only means no eligible cover (videos/heavy
+                        // files) or a lazy listing: the album stays, its tile stays black
                         dirPathsToRemove.add(directory.path)
                     }
                     directory
@@ -1321,6 +1323,15 @@ class MainActivity : SimpleActivity(), DirectoryOperationsListener {
                         getProperFileSize = getProperFileSize,
                         noMediaFolders = noMediaFolders
                     )
+                }
+
+                // cover-only vault rows cannot express the album totals through one stored
+                // Medium: restore count and bytes from the listing metadata (no downloads)
+                val newDir = if (directory.path.startsWith(VAULT_PATH_PREFIX)) {
+                    VaultManager(this).statsForFolder(directory.path)
+                        ?.let { newDirRaw.copy(mediaCnt = it.first, size = it.second) } ?: newDirRaw
+                } else {
+                    newDirRaw
                 }
 
                 // we are looping through the already displayed folders looking for changes, do not do anything if nothing changed
@@ -1433,7 +1444,14 @@ class MainActivity : SimpleActivity(), DirectoryOperationsListener {
                 coverOnlyVault = true
             )
 
-            if (newMedia.isEmpty()) {
+            val vaultStats = if (folder.startsWith(VAULT_PATH_PREFIX)) {
+                VaultManager(this).statsForFolder(folder)
+            } else {
+                null
+            }
+            if (newMedia.isEmpty() && (vaultStats == null || vaultStats.first == 0)) {
+                // a vault album with media but no eligible cover still counts (black tile);
+                // skip only truly empty folders
                 continue
             }
 
@@ -1446,7 +1464,7 @@ class MainActivity : SimpleActivity(), DirectoryOperationsListener {
                 }
             }
 
-            val newDir = createDirectoryFromMedia(
+            val newDirRaw = createDirectoryFromMedia(
                 path = folder,
                 curMedia = newMedia,
                 albumCovers = albumCovers,
@@ -1455,6 +1473,7 @@ class MainActivity : SimpleActivity(), DirectoryOperationsListener {
                 getProperFileSize = getProperFileSize,
                 noMediaFolders = noMediaFolders
             )
+            val newDir = vaultStats?.let { newDirRaw.copy(mediaCnt = it.first, size = it.second) } ?: newDirRaw
             dirs.add(newDir)
             setupAdapter(dirs)
 
