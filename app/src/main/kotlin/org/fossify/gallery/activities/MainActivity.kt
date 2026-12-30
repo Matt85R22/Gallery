@@ -128,7 +128,6 @@ import org.fossify.gallery.helpers.GROUP_BY_LAST_MODIFIED_DAILY
 import org.fossify.gallery.helpers.GROUP_BY_LAST_MODIFIED_MONTHLY
 import org.fossify.gallery.helpers.GROUP_DESCENDING
 import org.fossify.gallery.helpers.LOCATION_INTERNAL
-import org.fossify.gallery.helpers.VAULT_FULL_SCAN_INTERVAL_MS
 import org.fossify.gallery.helpers.VAULT_PATH_PREFIX
 import org.fossify.gallery.helpers.MAX_COLUMN_COUNT
 import org.fossify.gallery.helpers.MONTH_MILLISECONDS
@@ -1309,8 +1308,10 @@ class MainActivity : SimpleActivity(), DirectoryOperationsListener {
         )
 
         // slice9: folder counts are persisted (folder_stats in vault_thumbs.db), so a normal
-        // scan does not re-list vault albums at all. A full re-list happens once a day, on
-        // the very first run, or when a provider pushed a change since the last scan.
+        // scan does not re-list vault albums at all. A full re-list happens on the very
+        // first run, when a provider pushed a change since the last scan, when the user
+        // pull-to-refreshes, or when the cheap root check finds albums added/removed while
+        // the app was dead (replaces the old every-24h full re-list, per Matt 30-12).
         VaultManager(this).loadPersistedFolderStats()
         try {
             val vdb = org.fossify.gallery.databases.VaultThumbsDatabase.getInstance(this)
@@ -1328,15 +1329,18 @@ class MainActivity : SimpleActivity(), DirectoryOperationsListener {
         // around a scan (unlock, bulk copies), one recheck is enough
         val manualRescan = vaultRescanRequested
         vaultRescanRequested = false
-        val forceVaultFullScan = manualRescan || config.vaultLastFullScan == 0L ||
-            (revisionMoved && System.currentTimeMillis() - config.vaultLastFullScan > 10L * 60 * 1000) ||
-            System.currentTimeMillis() - config.vaultLastFullScan > VAULT_FULL_SCAN_INTERVAL_MS
+        val firstScan = config.vaultLastFullScan == 0L
+        // the root check costs one listing per vault; skipped when a full scan is happening anyway
+        val layoutChanged = !manualRescan && !firstScan &&
+            VaultManager(this).vaultLayoutChangedSince(dirs.map { it.path }.toHashSet())
+        val forceVaultFullScan = manualRescan || firstScan || layoutChanged ||
+            (revisionMoved && System.currentTimeMillis() - config.vaultLastFullScan > 10L * 60 * 1000)
         if (forceVaultFullScan) {
             config.vaultLastFullScan = System.currentTimeMillis()
         }
         android.util.Log.d(
             "VaultDbg",
-            "scan gate: force=$forceVaultFullScan rev=$vaultRevisionNow lastHandled=$lastHandledVaultRevision tsAgeMin=${(System.currentTimeMillis() - config.vaultLastFullScan) / 60000}"
+            "scan gate: force=$forceVaultFullScan layout=$layoutChanged rev=$vaultRevisionNow lastHandled=$lastHandledVaultRevision tsAgeMin=${(System.currentTimeMillis() - config.vaultLastFullScan) / 60000}"
         )
 
         try {

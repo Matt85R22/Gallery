@@ -342,6 +342,41 @@ class VaultManager(val context: Context) {
         }
     }
 
+    // Cheap layout check replacing the daily full re-list (per Matt, 30-12: vault contents
+    // do not drift on their own; the only interesting surprise is an album appearing or
+    // disappearing while the app was dead). Costs one listing per vault root. Container
+    // folders whose children we already know never look "new", and a lazy-empty listing
+    // never condemns an album as "gone".
+    fun vaultLayoutChangedSince(knownPaths: Set<String>): Boolean {
+        for (root in roots) {
+            val prefix = "${root.basePath}/"
+            val current = try {
+                listChildren(root.basePath, null).filter { it.isDirectory }.map { it.path }.toHashSet()
+            } catch (e: Exception) {
+                continue
+            }
+            if (current.isEmpty()) {
+                continue
+            }
+            val knownUnderRoot = knownPaths.filter { it.startsWith(prefix) }
+            if (current.any { child ->
+                    !knownUnderRoot.contains(child) && knownUnderRoot.none { it.startsWith("$child/") }
+                }
+            ) {
+                android.util.Log.d("VaultDbg", "vault layout changed under ${root.basePath}: new top-level folder")
+                return true
+            }
+            if (knownUnderRoot.any { path ->
+                    !path.removePrefix(prefix).contains('/') && !current.contains(path)
+                }
+            ) {
+                android.util.Log.d("VaultDbg", "vault layout changed under ${root.basePath}: album gone")
+                return true
+            }
+        }
+        return false
+    }
+
     // The Uri Glide/the viewer must load: content URIs scoped through the granted tree.
     fun uriForPath(path: String): Uri? {
         val root = rootForPath(path) ?: return null
