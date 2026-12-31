@@ -24,6 +24,7 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 
 // A SAF tree granted to the gallery, typically a Cryptomator vault exposed by
@@ -79,6 +80,22 @@ class VaultManager(val context: Context) {
         private val lazilyEmptyPaths: MutableSet<String> = Collections.newSetFromMap(ConcurrentHashMap<String, Boolean>())
         private val observedUris: MutableMap<String, ContentObserver> = ConcurrentHashMap()
 
+        // one full vault scan at a time: overlapping passes doubled the provider load on
+        // slow devices (S7/Oreo) and listed the same albums twice. A full scan claims this
+        // slot; concurrent passes reuse loaded rows instead. A claim older than the stale
+        // threshold belonged to an abandoned pipeline (rotation, stop-fetch) and is taken
+        // over, so a leak can never freeze scanning.
+        private val fullScanSince = AtomicLong(0)
+        const val FULL_SCAN_STALE_MS = 5L * 60 * 1000
+
+        // paths with a listing in flight (single-flight, see listChildren)
+        private val listedPathsInFlight: MutableMap<String, CountDownLatch> = ConcurrentHashMap()
+
+        // counts known BEFORE the current scan pass (primed from the db at scan start): an
+        // album known to hold media never believes an empty listing right away. On Oreo a
+        // locked provider answers with a silent empty cursor instead of the API-34 exception.
+        private val trustedPaths: MutableMap<String, Int> = ConcurrentHashMap()
+
         // authorities of providers currently reporting "authentication required" (locked vault)
         // with the PendingIntent that unlocks them (Cryptomator developer guidance)
         private val lockedAuthorities: MutableMap<String, android.app.PendingIntent?> = ConcurrentHashMap()
@@ -98,6 +115,11 @@ class VaultManager(val context: Context) {
         const val LAZY_NOTIFY_WAIT_MS = 1500L
         const val THUMB_RETRY_DELAY_MS = 6000L
 
+        // an album with a trusted count keeps retrying a lazy-empty listing up to this budget
+        // (the S7 provider can take >10s for one big album, and a locked-vault silent-empty
+        // deserves the same patience before anything is recorded)
+        const val LAZY_EXTENDED_DEADLINE_MS = 20_000L
+
         // originals bigger than this never fetch an automatic grid/cover preview (per Matt):
         // they keep the black placeholder until the detail is opened, which generates it
         const val MAX_AUTO_PREVIEW_BYTES = 10L * 1024 * 1024
@@ -106,6 +128,7 @@ class VaultManager(val context: Context) {
             docIdMap.clear()
             pathSizes.clear()
             folderStats.clear()
+            trustedPaths.clear()
             customCovers.clear()
             customCoversLoaded.set(false)
             observedUris.values.forEach {
@@ -124,6 +147,21 @@ class VaultManager(val context: Context) {
 
         fun endScan() {
             scanActive.set(false)
+        }
+
+        // true when this caller may run a full vault scan: takes the process-wide slot.
+        // A claim older than FULL_SCAN_STALE_MS came from an abandoned pipeline and is taken over.
+        fun tryBeginFullScan(): Boolean {
+            val now = System.currentTimeMillis()
+            val prev = fullScanSince.get()
+            if (prev != 0L && now - prev < FULL_SCAN_STALE_MS) {
+                return false
+            }
+            return fullScanSince.compareAndSet(prev, now)
+        }
+
+        fun releaseFullScan() {
+            fullScanSince.set(0L)
         }
 
         fun takeLazyPendingPaths(): Set<String> = lazilyEmptyPaths.toSet()
@@ -249,6 +287,7 @@ class VaultManager(val context: Context) {
         try {
             VaultThumbsDatabase.getInstance(context).vaultFolderStatDao().getAll().forEach {
                 folderStats.putIfAbsent(it.path, it.mediaCount to it.mediaBytes)
+                trustedPaths[it.path] = it.mediaCount
             }
         } catch (e: Exception) {
         }
@@ -265,6 +304,7 @@ class VaultManager(val context: Context) {
         } catch (e: Exception) {
         }
         folderStats.keys.filter { it == basePath || it.startsWith("$basePath/") }.forEach { folderStats.remove(it) }
+        trustedPaths.keys.filter { it == basePath || it.startsWith("$basePath/") }.forEach { trustedPaths.remove(it) }
         pathSizes.keys.filter { it.startsWith("$basePath/") }.forEach { pathSizes.remove(it) }
         docIdMap.keys.filter { it == basePath || it.startsWith("$basePath/") }.forEach { docIdMap.remove(it) }
         try {
@@ -498,6 +538,37 @@ class VaultManager(val context: Context) {
     // result waits on it, then retries. Without this an album would look empty until the
     // next full scan.
     fun listChildren(path: String, onNeedRescan: (() -> Unit)?): List<VaultEntry> {
+        // single-flight per path: on slow devices duplicate queries of the same album double
+        // the provider latency for both callers; a joining caller waits for the listing in
+        // flight and then runs its own (the provider cache answers fast by then)
+        val running = listedPathsInFlight[path]
+        if (running != null) {
+            try {
+                running.await(LAZY_EXTENDED_DEADLINE_MS, TimeUnit.MILLISECONDS)
+            } catch (e: InterruptedException) {
+            }
+            return listChildrenInner(path, onNeedRescan)
+        }
+
+        val latch = CountDownLatch(1)
+        val lost = listedPathsInFlight.putIfAbsent(path, latch)
+        if (lost != null) {
+            // lost the race by a hair: join the winner, then proceed normally
+            try {
+                lost.await(LAZY_EXTENDED_DEADLINE_MS, TimeUnit.MILLISECONDS)
+            } catch (e: InterruptedException) {
+            }
+            return listChildrenInner(path, onNeedRescan)
+        }
+        try {
+            return listChildrenInner(path, onNeedRescan)
+        } finally {
+            listedPathsInFlight.remove(path)
+            latch.countDown()
+        }
+    }
+
+    private fun listChildrenInner(path: String, onNeedRescan: (() -> Unit)?): List<VaultEntry> {
         val root = rootForPath(path) ?: return emptyList()
         val documentId = documentIdForPath(path) ?: return emptyList()
         val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(Uri.parse(root.treeUri), documentId)
@@ -546,6 +617,24 @@ class VaultManager(val context: Context) {
                         Thread.sleep(RETRY_DELAY_MS)
                     } catch (e: InterruptedException) {
                         break
+                    }
+                }
+            }
+
+            // a count known before this pass says the album is not empty: an empty result is
+            // lazy loading (or on Oreo a locked provider's silent-empty), not a fact — keep
+            // trying on a longer budget before giving up
+            if ((trustedPaths[path] ?: 0) > 0) {
+                val deadline = System.currentTimeMillis() + LAZY_EXTENDED_DEADLINE_MS
+                while (System.currentTimeMillis() < deadline) {
+                    try {
+                        Thread.sleep(RETRY_DELAY_MS * 2)
+                    } catch (e: InterruptedException) {
+                        break
+                    }
+                    val late = queryChildrenOnce(root, childrenUri, path)
+                    if (late != null && late.isNotEmpty()) {
+                        return late
                     }
                 }
             }
@@ -606,10 +695,18 @@ class VaultManager(val context: Context) {
                         mediaBytes += entry.size
                     }
                 }
-                folderStats[parentPath] = mediaCount to mediaBytes
+                // a zero for an album known (pre-scan counts) to hold media is suspect: lazy
+                // providers fake it and Oreo locked providers answer with an empty cursor
+                // instead of the API-34 exception — keep the trusted numbers in memory and db,
+                // zeros get recorded by a later successful listing
+                val trustedKnown = trustedPaths[parentPath] ?: 0
+                val fakeEmpty = mediaCount == 0 && trustedKnown > 0
+                if (!fakeEmpty) {
+                    folderStats[parentPath] = mediaCount to mediaBytes
+                }
                 // persist the count (slice9): a zero during a scan may be a lazy fake-empty,
                 // so those are kept in memory only and re-listed next scan
-                if (mediaCount > 0 || !scanActive.get()) {
+                if (!fakeEmpty && (mediaCount > 0 || !scanActive.get())) {
                     try {
                         VaultThumbsDatabase.getInstance(context).vaultFolderStatDao()
                             .insert(VaultFolderStat(parentPath, mediaCount, mediaBytes))

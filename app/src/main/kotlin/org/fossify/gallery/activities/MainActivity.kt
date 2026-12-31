@@ -1332,17 +1332,28 @@ class MainActivity : SimpleActivity(), DirectoryOperationsListener {
         val manualRescan = vaultRescanRequested
         vaultRescanRequested = false
         val firstScan = config.vaultLastFullScan == 0L
-        // the root check costs one listing per vault; skipped when a full scan is happening anyway
-        val layoutChanged = !manualRescan && !firstScan &&
-            VaultManager(this).vaultLayoutChangedSince(dirs.map { it.path }.toHashSet())
-        val forceVaultFullScan = manualRescan || firstScan || layoutChanged ||
+        // overlapping full scans doubled the provider load on slow devices (S7/Oreo): a full
+        // scan claims a process-wide slot, so a concurrent pass never forces nor pays for
+        // the root check — it just reuses the loaded rows while the running scan works
+        var forceVaultFullScan = manualRescan || firstScan ||
             (revisionMoved && System.currentTimeMillis() - config.vaultLastFullScan > 10L * 60 * 1000)
+        var claimedFullScan = VaultManager.tryBeginFullScan()
+        if (!forceVaultFullScan) {
+            // the root check costs one listing per vault; skipped while another scan owns the slot
+            forceVaultFullScan = claimedFullScan &&
+                VaultManager(this).vaultLayoutChangedSince(dirs.map { it.path }.toHashSet())
+        } else if (!claimedFullScan) {
+            forceVaultFullScan = false
+        }
         if (forceVaultFullScan) {
             config.vaultLastFullScan = System.currentTimeMillis()
+        } else if (claimedFullScan) {
+            VaultManager.releaseFullScan()
+            claimedFullScan = false
         }
         android.util.Log.d(
             "VaultDbg",
-            "scan gate: force=$forceVaultFullScan layout=$layoutChanged rev=$vaultRevisionNow lastHandled=$lastHandledVaultRevision tsAgeMin=${(System.currentTimeMillis() - config.vaultLastFullScan) / 60000}"
+            "scan gate: force=$forceVaultFullScan claimed=$claimedFullScan rev=$vaultRevisionNow lastHandled=$lastHandledVaultRevision tsAgeMin=${(System.currentTimeMillis() - config.vaultLastFullScan) / 60000}"
         )
 
         try {
@@ -1620,6 +1631,12 @@ class MainActivity : SimpleActivity(), DirectoryOperationsListener {
             config.everShownFolders = everShownFolders
         } catch (e: Exception) {
             config.everShownFolders = HashSet()
+        }
+
+        // hand the full-scan slot back (early returns above leak it at most until the stale
+        // threshold, after which tryBeginFullScan takes it over)
+        if (claimedFullScan) {
+            VaultManager.releaseFullScan()
         }
 
         mDirs = dirs.clone() as ArrayList<Directory>
