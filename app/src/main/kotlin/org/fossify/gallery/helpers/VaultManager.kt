@@ -8,6 +8,7 @@ import android.database.ContentObserver
 import android.database.Cursor
 import android.net.Uri
 import android.os.Build
+import android.os.CancellationSignal
 import android.os.Handler
 import android.os.Looper
 import android.provider.DocumentsContract
@@ -21,7 +22,9 @@ import org.fossify.gallery.models.VaultFolderStat
 import java.util.Collections
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.ExecutionException
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
@@ -119,6 +122,16 @@ class VaultManager(val context: Context) {
         // (the S7 provider can take >10s for one big album, and a locked-vault silent-empty
         // deserves the same patience before anything is recorded)
         const val LAZY_EXTENDED_DEADLINE_MS = 20_000L
+
+        // Hard cap for EVERY provider query: a hung provider (S7: a 2025 cloud-backed album
+        // froze the whole scan for >5 minutes) must never hijack a scanning thread. The
+        // CancellationSignal asks the provider to stop; the budget detaches us regardless.
+        // Slowest legitimate lazy query measured on the S7: ~33s (Subiaco, 607 files).
+        const val PROVIDER_QUERY_TIMEOUT_MS = 45_000L
+
+        // shared pool for timed provider queries: fixed and small on purpose — a thread stuck
+        // forever in an uncancellable provider call is an accepted cost vs a scan that hangs
+        private val queryExecutor = java.util.concurrent.Executors.newFixedThreadPool(3)
 
         // originals bigger than this never fetch an automatic grid/cover preview (per Matt):
         // they keep the black placeholder until the detail is opened, which generates it
@@ -752,23 +765,48 @@ class VaultManager(val context: Context) {
 
     // Runs a query translating AuthenticationRequiredException into the shared locked-state
     // (with the unlock PendingIntent). Returns null when authentication is required.
+    // Every call runs on the shared timed executor: on timeout the CancellationSignal asks
+    // the provider to stop and the caller detaches anyway, with null — the same
+    // non-destructive "inconclusive" verdict the locked path produces (nothing is recorded)
     private fun <T> queryWithUnlockHandling(uri: Uri, projection: Array<String>, read: (Cursor) -> T?): T? {
-        var cursor: Cursor? = null
-        return try {
-            cursor = context.contentResolver.query(uri, projection, null, null, null)
-            val result = cursor?.let { read(it) }
-            // successful query clears the locked flag of this provider (it answered)
-            uri.authority?.let { lockedAuthorities.remove(it) }
-            result
-        } catch (e: Exception) {
-            if (isAuthenticationRequired(e)) {
-                registerLocked(uri.authority ?: "", extractPendingIntent(e))
-                null
-            } else {
-                throw e
+        val signal = CancellationSignal()
+        val future = queryExecutor.submit<T?> {
+            var cursor: Cursor? = null
+            try {
+                cursor = context.contentResolver.query(uri, projection, null, null, null, signal)
+                val result = cursor?.let { read(it) }
+                // successful query clears the locked flag of this provider (it answered)
+                uri.authority?.let { lockedAuthorities.remove(it) }
+                result
+            } catch (e: Exception) {
+                if (isAuthenticationRequired(e)) {
+                    registerLocked(uri.authority ?: "", extractPendingIntent(e))
+                    null
+                } else {
+                    throw e
+                }
+            } finally {
+                try {
+                    cursor?.close()
+                } catch (e: Exception) {
+                }
             }
-        } finally {
-            cursor?.close()
+        }
+        return try {
+            future.get(PROVIDER_QUERY_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+        } catch (e: TimeoutException) {
+            signal.cancel()   // ask the provider to stop; detach even if it ignores
+            android.util.Log.d(
+                "VaultDbg",
+                "provider query TIMEOUT ${uri.lastPathSegment} after ${PROVIDER_QUERY_TIMEOUT_MS}ms"
+            )
+            null
+        } catch (e: InterruptedException) {
+            future.cancel(true)
+            null
+        } catch (e: ExecutionException) {
+            val cause = e.cause
+            if (cause is Exception) throw cause else throw e
         }
     }
 
