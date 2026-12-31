@@ -1356,11 +1356,35 @@ class MainActivity : SimpleActivity(), DirectoryOperationsListener {
             "scan gate: force=$forceVaultFullScan claimed=$claimedFullScan rev=$vaultRevisionNow lastHandled=$lastHandledVaultRevision tsAgeMin=${(System.currentTimeMillis() - config.vaultLastFullScan) / 60000}"
         )
 
+        // progressive grid refresh for slow devices: full batching left the vault invisible
+        // for the WHOLE first scan (20+ minutes on the S7), while the upstream per-directory
+        // rebind was a Glide-cancel storm that blacked covers. Rebind at most every 8s and
+        // every 10 dirs — cache tiles complete in ms, so the churn stays harmless
+        var lastGridRebind = 0L
+        var pendingGridChanges = 0
+        fun maybeRebindGrid() {
+            pendingGridChanges++
+            val now = System.currentTimeMillis()
+            if (pendingGridChanges >= 10 && now - lastGridRebind > 8_000L) {
+                pendingGridChanges = 0
+                lastGridRebind = now
+                android.util.Log.d(
+                    "VaultDbg",
+                    "grid rebind: total=${dirs.size} vault=${dirs.count { it.path.startsWith(VAULT_PATH_PREFIX) }}"
+                )
+                setupAdapter(dirs)
+            }
+        }
+
         try {
             for (directory in dirs) {
                 if (mShouldStopFetching || isDestroyed || isFinishing) {
                     return
                 }
+
+                // refresh the grid on a throttle while the scan works, also for rows that
+                // changed in earlier passes (the equality check below can skip them all)
+                maybeRebindGrid()
 
                 val sorting = config.getFolderSorting(directory.path)
                 val grouping = config.getFolderGrouping(directory.path)
@@ -1459,6 +1483,7 @@ class MainActivity : SimpleActivity(), DirectoryOperationsListener {
 
                 // update directories and media files in the local db, delete invalid items. Intentionally creating a new thread
                 updateDBDirectory(directory)
+                maybeRebindGrid()
                 if (!directory.isRecycleBin() && !directory.areFavorites()) {
                     Thread {
                         try {
@@ -1580,6 +1605,7 @@ class MainActivity : SimpleActivity(), DirectoryOperationsListener {
             )
             val newDir = vaultStats?.let { newDirRaw.copy(mediaCnt = it.first, size = it.second) } ?: newDirRaw
             dirs.add(newDir)
+            maybeRebindGrid()
 
             // make sure to create a new thread for these operations, dont just use the common bg thread
             Thread {

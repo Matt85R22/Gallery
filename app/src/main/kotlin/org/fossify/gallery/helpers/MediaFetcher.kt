@@ -107,7 +107,10 @@ class MediaFetcher(val context: Context) {
                 val persisted = vaultManager.hasPersistedDocIds()
                 android.util.Log.d("VaultDbg", "discovery gate: force=$forceVaultDiscovery persistedIds=$persisted")
                 if (forceVaultDiscovery || !persisted) {
-                    folders.addAll(vaultManager.discoverFolders())
+                    android.util.Log.d("VaultDbg", "discovery walk START")
+                    val discovered = vaultManager.discoverFolders()
+                    android.util.Log.d("VaultDbg", "discovery walk done: ${discovered.size} folders")
+                    folders.addAll(discovered)
                 }
             }
 

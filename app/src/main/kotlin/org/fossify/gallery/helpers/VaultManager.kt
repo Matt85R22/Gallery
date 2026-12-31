@@ -86,7 +86,7 @@ class VaultManager(val context: Context) {
         // threshold belonged to an abandoned pipeline (rotation, stop-fetch) and is taken
         // over, so a leak can never freeze scanning.
         private val fullScanSince = AtomicLong(0)
-        const val FULL_SCAN_STALE_MS = 5L * 60 * 1000
+        const val FULL_SCAN_STALE_MS = 8L * 60 * 1000
 
         // paths with a listing in flight (single-flight, see listChildren)
         private val listedPathsInFlight: MutableMap<String, CountDownLatch> = ConcurrentHashMap()
@@ -162,6 +162,15 @@ class VaultManager(val context: Context) {
 
         fun releaseFullScan() {
             fullScanSince.set(0L)
+        }
+
+        // heartbeat: a full scan this long without ONE provider query is abandoned, while
+        // a legitimately slow scan (S7 cold: minutes per batch) renews its claim on every
+        // listing, so a running scan can never be taken over as "stale"
+        fun touchFullScanClaim() {
+            if (fullScanSince.get() != 0L) {
+                fullScanSince.set(System.currentTimeMillis())
+            }
         }
 
         fun takeLazyPendingPaths(): Set<String> = lazilyEmptyPaths.toSet()
@@ -569,6 +578,8 @@ class VaultManager(val context: Context) {
     }
 
     private fun listChildrenInner(path: String, onNeedRescan: (() -> Unit)?): List<VaultEntry> {
+        // heartbeat for the full-scan slot (see touchFullScanClaim)
+        VaultManager.touchFullScanClaim()
         val root = rootForPath(path) ?: return emptyList()
         val documentId = documentIdForPath(path) ?: return emptyList()
         val childrenUri = DocumentsContract.buildChildDocumentsUriUsingTree(Uri.parse(root.treeUri), documentId)
