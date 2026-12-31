@@ -1542,9 +1542,44 @@ class MainActivity : SimpleActivity(), DirectoryOperationsListener {
         }
 
         // check the remaining folders which were not cached at all yet
+        var bootstrappedCount = 0
         for (folder in foldersToScan) {
             if (mShouldStopFetching || isDestroyed || isFinishing) {
                 return
+            }
+
+            // slice17f bootstrap-from-cache: a vault album with a trusted persisted count
+            // gets its grid row from folder_stats alone — no provider query at all. The
+            // tile stays black (or takes the custom cover) until the album is opened, the
+            // real listing of this folder happens there or at the next forced scan, which
+            // is also what refreshes the counts. This is what keeps the slow S7 provider
+            // off being hit by ~700 listings just to paint a grid we already know about
+            if (folder.startsWith(VAULT_PATH_PREFIX) && !forceVaultFullScan) {
+                val bootStats = VaultManager(this).statsForFolder(folder)
+                if (bootStats != null && bootStats.first > 0) {
+                    val bootDir = createDirectoryFromMedia(
+                        path = folder,
+                        curMedia = arrayListOf(),
+                        albumCovers = albumCovers,
+                        hiddenString = hiddenString,
+                        includedFolders = includedFolders,
+                        getProperFileSize = getProperFileSize,
+                        noMediaFolders = noMediaFolders
+                    ).copy(mediaCnt = bootStats.first, size = bootStats.second)
+                    dirs.add(bootDir)
+                    bootstrappedCount++
+                    if (bootstrappedCount % 50 == 0) {
+                        android.util.Log.d("VaultDbg", "grid bootstrap: $bootstrappedCount albums from cache")
+                    }
+                    maybeRebindGrid()
+                    Thread {
+                        try {
+                            directoryDB.insert(bootDir)
+                        } catch (ignored: Exception) {
+                        }
+                    }.start()
+                    continue
+                }
             }
 
             val sorting = config.getFolderSorting(folder)

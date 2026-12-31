@@ -101,16 +101,31 @@ class MediaFetcher(val context: Context) {
             // SAF vault sources (Cryptomator etc.): roots + their directory subtree.
             // slice12: the recursive discovery walk is expensive, so it only runs when the
             // scan is forced (daily, vault-change) or nothing is persisted yet; the daily
-            // force and the tree observer keep new albums surfacing without it every launch
+            // force and the tree observer keep new albums surfacing without it every launch.
+            // slice17f: with a populated cache the walk is replaced by the persisted album
+            // list (folder_stats) — one local db read instead of hundreds of provider
+            // listings, which is what froze the S7 for hours. The root check of loop1 still
+            // surfaces added/removed top-level albums, and a forced scan does the real walk
             if (context.config.vaultRoots.isNotEmpty()) {
                 val vaultManager = VaultManager(context)
                 val persisted = vaultManager.hasPersistedDocIds()
-                android.util.Log.d("VaultDbg", "discovery gate: force=$forceVaultDiscovery persistedIds=$persisted")
+                val cachedAlbums = if (!forceVaultDiscovery && persisted) {
+                    vaultManager.bootstrappableAlbums().map { it.first }
+                } else {
+                    emptyList()
+                }
+                android.util.Log.d(
+                    "VaultDbg",
+                    "discovery gate: force=$forceVaultDiscovery persistedIds=$persisted cachedAlbums=${cachedAlbums.size}"
+                )
                 if (forceVaultDiscovery || !persisted) {
                     android.util.Log.d("VaultDbg", "discovery walk START")
                     val discovered = vaultManager.discoverFolders()
                     android.util.Log.d("VaultDbg", "discovery walk done: ${discovered.size} folders")
                     folders.addAll(discovered)
+                } else {
+                    android.util.Log.d("VaultDbg", "discovery from cache: ${cachedAlbums.size} albums, walk skipped")
+                    folders.addAll(cachedAlbums)
                 }
             }
 

@@ -307,6 +307,20 @@ class VaultManager(val context: Context) {
             false
         }
 
+    // s17f: every album path with persisted counts (folder_stats), for bootstrapping the
+    // grid straight from the imported cache — hundreds of provider listings become one
+    // local db read. Only leaf albums (count > 0) are returned: empty intermediate folders
+    // have nothing to show and would still hit the provider. Pair: path to (count, bytes).
+    fun bootstrappableAlbums(): List<Pair<String, Pair<Int, Long>>> {
+        return try {
+            VaultThumbsDatabase.getInstance(context).vaultFolderStatDao().getAll()
+                .filter { it.path.startsWith(VAULT_PATH_PREFIX) && it.mediaCount > 0 }
+                .map { it.path to (it.mediaCount to it.mediaBytes) }
+        } catch (e: Exception) {
+            emptyList()
+        }
+    }
+
     // size recorded by the last listing of the parent folder, null if never listed
     fun sizeForPath(path: String): Long? = pathSizes[path]
 
