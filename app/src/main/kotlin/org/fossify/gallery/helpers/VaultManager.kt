@@ -129,9 +129,19 @@ class VaultManager(val context: Context) {
         // Slowest legitimate lazy query measured on the S7: ~33s (Subiaco, 607 files).
         const val PROVIDER_QUERY_TIMEOUT_MS = 45_000L
 
-        // shared pool for timed provider queries: fixed and small on purpose — a thread stuck
-        // forever in an uncancellable provider call is an accepted cost vs a scan that hangs
-        private val queryExecutor = java.util.concurrent.Executors.newFixedThreadPool(3)
+        // Timed-query workers (s17e): a CACHED pool — idle threads die after 60s and a worker
+        // lost forever in an uncancellable provider call gets REPLACED by a fresh thread
+        // instead of draining a fixed pool (observed on the S7: with the old fixed pool of 3,
+        // one Cryptomator freeze left the gallery permanently timeout-blind even after the
+        // provider recovered — all slots stayed stuck in abandoned binder calls).
+        // A slot semaphore is the real bound: slots are released only when a worker FINISHES,
+        // so permanently stuck workers hold their slots; after 8 of them new queries get a
+        // fast "inconclusive" verdict instead of piling up 45s timeouts or spawning threads
+        // without end. Cooperative providers (cancellation works) cycle slots freely.
+        private val querySlots = java.util.concurrent.Semaphore(8)
+        private val queryExecutor = java.util.concurrent.Executors.newCachedThreadPool { r ->
+            Thread(r, "vault-query").apply { isDaemon = true }
+        }
 
         // originals bigger than this never fetch an automatic grid/cover preview (per Matt):
         // they keep the black placeholder until the detail is opened, which generates it
@@ -769,28 +779,48 @@ class VaultManager(val context: Context) {
     // the provider to stop and the caller detaches anyway, with null — the same
     // non-destructive "inconclusive" verdict the locked path produces (nothing is recorded)
     private fun <T> queryWithUnlockHandling(uri: Uri, projection: Array<String>, read: (Cursor) -> T?): T? {
+        // the slot is released by the WORKER on completion, not by the caller: an abandoned
+        // stuck worker keeps its slot, so permanent hangs hit the cap and answer fast
+        val haveSlot = try {
+            querySlots.tryAcquire(10, TimeUnit.SECONDS)
+        } catch (e: InterruptedException) {
+            false
+        }
+        if (!haveSlot) {
+            android.util.Log.d("VaultDbg", "provider query SLOT EXHAUSTED for ${uri.lastPathSegment}")
+            return null
+        }
         val signal = CancellationSignal()
-        val future = queryExecutor.submit<T?> {
-            var cursor: Cursor? = null
-            try {
-                cursor = context.contentResolver.query(uri, projection, null, null, null, signal)
-                val result = cursor?.let { read(it) }
-                // successful query clears the locked flag of this provider (it answered)
-                uri.authority?.let { lockedAuthorities.remove(it) }
-                result
-            } catch (e: Exception) {
-                if (isAuthenticationRequired(e)) {
-                    registerLocked(uri.authority ?: "", extractPendingIntent(e))
-                    null
-                } else {
-                    throw e
-                }
-            } finally {
+        val future = try {
+            queryExecutor.submit<T?> {
                 try {
-                    cursor?.close()
-                } catch (e: Exception) {
+                    var cursor: Cursor? = null
+                    try {
+                        cursor = context.contentResolver.query(uri, projection, null, null, null, signal)
+                        val result = cursor?.let { read(it) }
+                        // successful query clears the locked flag of this provider (it answered)
+                        uri.authority?.let { lockedAuthorities.remove(it) }
+                        result
+                    } catch (e: Exception) {
+                        if (isAuthenticationRequired(e)) {
+                            registerLocked(uri.authority ?: "", extractPendingIntent(e))
+                            null
+                        } else {
+                            throw e
+                        }
+                    } finally {
+                        try {
+                            cursor?.close()
+                        } catch (e: Exception) {
+                        }
+                    }
+                } finally {
+                    querySlots.release()
                 }
             }
+        } catch (e: java.util.concurrent.RejectedExecutionException) {
+            querySlots.release()
+            return null
         }
         return try {
             future.get(PROVIDER_QUERY_TIMEOUT_MS, TimeUnit.MILLISECONDS)
